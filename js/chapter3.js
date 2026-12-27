@@ -1,0 +1,424 @@
+import { buildLayout, recoverStripe, hex, rnd } from "./layouts.js";
+
+const COLORS = { D: "var(--data)", P: "var(--parity)", Q: "var(--q)", M: "var(--mirror)" };
+
+// --- 1. RAID 10 vs RAID 01 interactive failure comparison ---
+function r10vs01View(el) {
+  let n = 6;
+  const failed = new Set();
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const reset = bar.append("button").text("Restore all disks").on("click", () => { failed.clear(); draw(); });
+  bar.append("button").text("Try a killer pair").on("click", () => {
+    failed.clear(); failed.add(0); failed.add(n / 2); draw();
+  });
+  const nSel = bar.append("label").attr("class", "inline-ctl").text("Disks ")
+    .append("select").on("change", function () { n = +this.value; failed.clear(); build(); });
+  nSel.selectAll("option").data([4, 6, 8]).join("option").attr("value", d => d).property("selected", d => d === n).text(d => d);
+
+  const legend = root.append("div").attr("class", "legend");
+  legend.selectAll("span").data([["data", "data block"], ["mirror", "mirror copy"], ["rec", "reconstructed"]]).join("span")
+    .html(([k, l]) => `<i class="sw ${k}"></i>${l}`);
+
+  const gridBox = root.append("div").attr("class", "dual-grid");
+  const p10 = gridBox.append("div").attr("class", "subpanel");
+  const p01 = gridBox.append("div").attr("class", "subpanel");
+  const explain = root.append("div").attr("class", "explain");
+
+  let vals10, vals01;
+  function build() {
+    const half = n / 2;
+    vals10 = Array.from({ length: 3 }, () => Array.from({ length: half }, () => rnd()));
+    vals01 = vals10;
+    draw();
+  }
+
+  function renderPanel(panel, mode) {
+    panel.html("");
+    const half = n / 2, stripes = 3;
+    // Survival logic
+    let alive = true, degraded = false;
+    if (mode === "r10") {
+      for (let g = 0; g < half; g++) {
+        const f = (failed.has(2 * g) ? 1 : 0) + (failed.has(2 * g + 1) ? 1 : 0);
+        if (f === 2) alive = false;
+        if (f === 1) degraded = true;
+      }
+    } else {
+      const fA = d3.range(0, half).some(d => failed.has(d));
+      const fB = d3.range(half, n).some(d => failed.has(d));
+      if (fA && fB) alive = false;
+      else if (fA || fB) degraded = true;
+    }
+
+    const head = panel.append("div").attr("class", "subhead");
+    head.append("strong").text(mode === "r10" ? "RAID 10 (1+0)" : "RAID 01 (0+1)");
+    head.append("span").attr("class", "status " + (!alive ? "bad" : degraded ? "warn" : "ok"))
+      .text(!alive ? "DATA LOST" : degraded ? "degraded, readable" : "optimal");
+
+    const CW = 56, GAP = 8, G_GAP = 16, CH = 28, VGAP = 5, TOP = 48, LEFT = 8;
+    const x = d => {
+      const g = mode === "r10" ? Math.floor(d / 2) : (d < half ? 0 : 1);
+      return LEFT + d * (CW + GAP) + g * (G_GAP - GAP);
+    };
+    const W = x(n - 1) + CW + 10, H = TOP + stripes * (CH + VGAP) + 12;
+    const svg = panel.append("svg").attr("viewBox", `0 0 ${W} ${H}`);
+
+    // Outer operator label
+    svg.append("text").attr("class", "group-outer").attr("x", W / 2).attr("y", 12).attr("text-anchor", "middle")
+      .text(mode === "r10" ? "outer: RAID 0 (stripe across mirrors)" : "outer: RAID 1 (mirror two stripes)");
+
+    // Inner group brackets
+    const groups = mode === "r10"
+      ? d3.range(half).map(g => ({ label: `R1 #${g}`, d0: 2 * g, d1: 2 * g + 1 }))
+      : [{ label: "R0 #0", d0: 0, d1: half - 1 }, { label: "R0 #1", d0: half, d1: n - 1 }];
+    groups.forEach(gr => {
+      const gx0 = x(gr.d0) - 4, gx1 = x(gr.d1) + CW + 4;
+      const gFailed = mode === "r10"
+        ? (failed.has(gr.d0) && failed.has(gr.d1))
+        : d3.range(gr.d0, gr.d1 + 1).some(d => failed.has(d));
+      svg.append("rect").attr("class", "group-box" + (gFailed ? " bad" : ""))
+        .attr("x", gx0).attr("y", 18).attr("width", gx1 - gx0).attr("height", H - 20).attr("rx", 6);
+      svg.append("text").attr("class", "group-lbl").attr("x", (gx0 + gx1) / 2).attr("y", 30)
+        .attr("text-anchor", "middle").text(gr.label);
+    });
+
+    // Disks
+    const disks = svg.selectAll(".disk").data(d3.range(n)).join("g")
+      .attr("class", d => "disk" + (failed.has(d) ? " failed" : ""))
+      .attr("transform", d => `translate(${x(d)},34)`)
+      .on("click", (_, d) => { failed.has(d) ? failed.delete(d) : failed.add(d); draw(); });
+    disks.append("rect").attr("class", "disk-body").attr("x", -2).attr("y", 0)
+      .attr("width", CW + 4).attr("height", H - 40).attr("rx", 4);
+    disks.append("text").attr("class", "disk-label").attr("x", CW / 2).attr("y", 12)
+      .attr("text-anchor", "middle").style("font-size", "10.5px").text(d => `d${d}`);
+
+    // Cells
+    for (let s = 0; s < stripes; s++) {
+      for (let d = 0; d < n; d++) {
+        const isMirror = mode === "r10" ? (d % 2 === 1) : (d >= half);
+        const col = mode === "r10" ? Math.floor(d / 2) : (d % half);
+        const idx = s * half + col, val = vals10[s][col];
+        const onFailed = failed.has(d);
+        const canRecover = alive;
+        const g = svg.append("g").attr("class", "cell" + (onFailed && !canRecover ? " lost" : ""))
+          .attr("transform", `translate(${x(d)},${TOP + s * (CH + VGAP)})`).style("pointer-events", "none");
+        g.append("rect").attr("width", CW).attr("height", CH)
+          .attr("fill", onFailed && canRecover ? "var(--rec)" : isMirror ? "var(--mirror)" : "var(--data)");
+        g.append("text").attr("x", CW / 2).attr("y", 12).style("font-size", "10.5px")
+          .text(isMirror ? `D${idx}′` : `D${idx}`);
+        g.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 23).style("font-size", "8.5px")
+          .text(!canRecover && onFailed ? "lost" : (onFailed ? "⟲ " : "") + hex(val));
+      }
+    }
+
+    // Failure crosses on top
+    const crosses = svg.selectAll(".xm").data(d3.range(n).filter(d => failed.has(d))).join("g")
+      .attr("class", "xm").attr("transform", d => `translate(${x(d)},34)`);
+    crosses.selectAll("line").data([[2, CW - 2], [CW - 2, 2]]).join("line").attr("class", "xmark")
+      .attr("x1", a => a[0]).attr("y1", 16).attr("x2", a => a[1]).attr("y2", H - 46);
+
+    return alive;
+  }
+
+  function nextSurvival(mode) {
+    const aliveDisks = d3.range(n).filter(d => !failed.has(d));
+    if (!aliveDisks.length) return { ok: 0, total: 0 };
+    const half = n / 2;
+    let ok = 0;
+    for (const cand of aliveDisks) {
+      const f = new Set(failed); f.add(cand);
+      if (mode === "r10") {
+        if (d3.range(half).every(g => !(f.has(2 * g) && f.has(2 * g + 1)))) ok++;
+      } else {
+        const fA = d3.range(0, half).some(d => f.has(d));
+        const fB = d3.range(half, n).some(d => f.has(d));
+        if (!(fA && fB)) ok++;
+      }
+    }
+    return { ok, total: aliveDisks.length };
+  }
+
+  function draw() {
+    const a10 = renderPanel(p10, "r10");
+    const a01 = renderPanel(p01, "r01");
+    reset.attr("disabled", failed.size ? null : true);
+    if (failed.size === 0) {
+      explain.text(`Both arrays use ${n} disks (usable capacity: ${n / 2} disks). Click any disk to fail it in both layouts, or press "Try a killer pair".`);
+    } else if (a10 && !a01) {
+      explain.text(`Same ${failed.size} failed disks (${[...failed].sort().map(d => "d" + d).join(", ")}): RAID 10 is still readable because every mirror pair has a survivor,\nwhile RAID 01 lost both stripes and failed.`);
+    } else if (!a10 && !a01) {
+      explain.text(`Both arrays failed with disks ${[...failed].sort().map(d => "d" + d).join(", ")} down.`);
+    } else {
+      const s10 = nextSurvival("r10"), s01 = nextSurvival("r01");
+      const p10Pct = Math.round(100 * s10.ok / s10.total), p01Pct = Math.round(100 * s01.ok / s01.total);
+      explain.text(`After ${failed.size} failure(s), probability of surviving one more random disk failure:\n` +
+        `RAID 10: ${s10.ok}/${s10.total} (${p10Pct}%)   vs   RAID 01: ${s01.ok}/${s01.total} (${p01Pct}%).`);
+    }
+  }
+  build();
+}
+
+// --- 2. RAID 50 / RAID 60 interactive diagram ---
+function r5060View(el) {
+  let mode = "raid50"; // 2 groups of 4 disks (8 total)
+  const k = 4, gCount = 2, n = k * gCount;
+  const failed = new Set();
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const b50 = bar.append("button").text("RAID 50 (2 × R5)").on("click", () => { mode = "raid50"; failed.clear(); init(); });
+  const b60 = bar.append("button").text("RAID 60 (2 × R6)").on("click", () => { mode = "raid60"; failed.clear(); init(); });
+  const reset = bar.append("button").text("Restore all disks").on("click", () => { failed.clear(); render(); });
+  const status = bar.append("span").attr("class", "status");
+  const legend = root.append("div").attr("class", "legend");
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+
+  let grids;
+  function init() {
+    const inner = mode === "raid50" ? "raid5" : "raid6";
+    grids = d3.range(gCount).map(() => buildLayout(inner, k, 4));
+    b50.classed("active", mode === "raid50");
+    b60.classed("active", mode === "raid60");
+    const items = mode === "raid50"
+      ? [["data", "data block"], ["parity", "parity P"], ["rec", "reconstructed"]]
+      : [["data", "data block"], ["parity", "parity P"], ["q", "syndrome Q"], ["rec", "reconstructed"]];
+    legend.selectAll("span").data(items).join("span").html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
+    render();
+  }
+
+  function render() {
+    svgWrap.html("");
+    const inner = mode === "raid50" ? "raid5" : "raid6";
+    const tol = mode === "raid50" ? 1 : 2;
+    const CW = 66, GAP = 8, G_GAP = 22, CH = 30, VGAP = 5, TOP = 54, LEFT = 10, stripes = 4;
+    const x = d => LEFT + d * (CW + GAP) + (d >= k ? G_GAP - GAP : 0);
+    const W = x(n - 1) + CW + 12, H = TOP + stripes * (CH + VGAP) + 14;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    svg.append("text").attr("class", "group-outer").attr("x", W / 2).attr("y", 12).attr("text-anchor", "middle")
+      .text(`outer: RAID 0 (stripe across 2 ${inner.toUpperCase()} groups)`);
+
+    let anyLost = false, anyDeg = false;
+    const groupStates = [];
+    for (let g = 0; g < gCount; g++) {
+      const gFailed = new Set();
+      for (let ld = 0; ld < k; ld++) if (failed.has(g * k + ld)) gFailed.add(ld);
+      const lost = gFailed.size > tol, deg = gFailed.size > 0 && !lost;
+      if (lost) anyLost = true;
+      if (deg) anyDeg = true;
+      groupStates.push(lost ? "FAILED" : deg ? `degraded (${gFailed.size}/${tol})` : "optimal");
+
+      const gx0 = x(g * k) - 5, gx1 = x(g * k + k - 1) + CW + 5;
+      svg.append("rect").attr("class", "group-box" + (lost ? " bad" : deg ? " warn" : ""))
+        .attr("x", gx0).attr("y", 19).attr("width", gx1 - gx0).attr("height", H - 22).attr("rx", 6);
+      svg.append("text").attr("class", "group-lbl").attr("x", (gx0 + gx1) / 2).attr("y", 32)
+        .attr("text-anchor", "middle").text(`${inner.toUpperCase()} group ${g} · ${groupStates[g]}`);
+
+      const rec = grids[g].map(row => recoverStripe(inner, row, gFailed));
+      for (let ld = 0; ld < k; ld++) {
+        const d = g * k + ld, isF = failed.has(d);
+        const dg = svg.append("g").attr("class", "disk" + (isF ? " failed" : ""))
+          .attr("transform", `translate(${x(d)},38)`)
+          .on("click", () => { failed.has(d) ? failed.delete(d) : failed.add(d); render(); });
+        dg.append("rect").attr("class", "disk-body").attr("x", -2).attr("y", 0)
+          .attr("width", CW + 4).attr("height", H - 46).attr("rx", 4);
+        dg.append("text").attr("class", "disk-label").attr("x", CW / 2).attr("y", 12)
+          .attr("text-anchor", "middle").style("font-size", "10.5px").text(`disk ${d}`);
+
+        for (let s = 0; s < stripes; s++) {
+          const c = grids[g][s][ld], v = rec[s][ld];
+          const cg = svg.append("g").attr("class", "cell" + (isF && v === null ? " lost" : ""))
+            .attr("transform", `translate(${x(d)},${TOP + s * (CH + VGAP)})`).style("pointer-events", "none");
+          cg.append("rect").attr("width", CW).attr("height", CH)
+            .attr("fill", isF && v !== null ? "var(--rec)" : COLORS[c.type]);
+          const lbl = c.type === "D" ? `g${g}·D${c.idx}` : `${c.type}${c.idx}`;
+          cg.append("text").attr("x", CW / 2).attr("y", 13).style("font-size", "10.5px").text(lbl);
+          cg.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 25).style("font-size", "8.5px")
+            .text(v === null ? "lost" : (isF ? "⟲ " : "") + hex(v));
+        }
+
+        if (isF) {
+          const xm = svg.append("g").attr("class", "xm").attr("transform", `translate(${x(d)},38)`);
+          xm.selectAll("line").data([[2, CW - 2], [CW - 2, 2]]).join("line").attr("class", "xmark")
+            .attr("x1", a => a[0]).attr("y1", 16).attr("x2", a => a[1]).attr("y2", H - 52);
+        }
+      }
+    }
+
+    reset.attr("disabled", failed.size ? null : true);
+    if (anyLost) status.attr("class", "status bad").text(`${failed.size} failed · DATA LOST`);
+    else if (anyDeg) status.attr("class", "status warn").text(`${failed.size} failed · degraded, readable`);
+    else status.attr("class", "status ok").text("optimal");
+
+    const cap = mode === "raid50" ? 6 : 4;
+    if (failed.size === 0) {
+      explain.text(`${mode.toUpperCase()} on 8 disks: usable capacity ${cap} disks, tolerates up to ${tol} failure(s) per group (${tol * gCount} max if spread across groups).`);
+    } else if (anyLost) {
+      explain.text(`At least one ${inner.toUpperCase()} group lost more than ${tol} disk(s). Because the outer layer is RAID 0, losing one group loses the whole array.`);
+    } else {
+      explain.text(`Group 0: ${groupStates[0]}  |  Group 1: ${groupStates[1]}.\nEach degraded group rebuilds using only its own ${k} disks, leaving the other group untouched.`);
+    }
+  }
+  init();
+}
+
+// --- 3. Operator Tree explorer ---
+const TREES = {
+  "RAID 10 (6)": { op: "R0", ch: [{ op: "R1", ch: [0, 1] }, { op: "R1", ch: [2, 3] }, { op: "R1", ch: [4, 5] }] },
+  "RAID 01 (6)": { op: "R1", ch: [{ op: "R0", ch: [0, 1, 2] }, { op: "R0", ch: [3, 4, 5] }] },
+  "RAID 50 (8)": { op: "R0", ch: [{ op: "R5", ch: [0, 1, 2, 3] }, { op: "R5", ch: [4, 5, 6, 7] }] },
+  "RAID 60 (8)": { op: "R0", ch: [{ op: "R6", ch: [0, 1, 2, 3] }, { op: "R6", ch: [4, 5, 6, 7] }] },
+  "RAID 100 (8)": {
+    op: "R0",
+    ch: [
+      { op: "R0", ch: [{ op: "R1", ch: [0, 1] }, { op: "R1", ch: [2, 3] }] },
+      { op: "R0", ch: [{ op: "R1", ch: [4, 5] }, { op: "R1", ch: [6, 7] }] },
+    ],
+  },
+};
+
+function evalNode(node, failed) {
+  if (typeof node === "number") {
+    const down = failed.has(node);
+    return { label: `disk ${node}`, leaf: node, state: down ? "bad" : "ok", cap: 1, pen: 1, children: [] };
+  }
+  const kids = node.ch.map(c => evalNode(c, failed));
+  const fCount = kids.filter(k => k.state === "bad").length;
+  const anyDeg = kids.some(k => k.state === "warn");
+  const k = kids.length;
+  let state = "ok", cap = 0, pen = 1;
+  if (node.op === "R0") {
+    state = fCount > 0 ? "bad" : anyDeg ? "warn" : "ok";
+    cap = kids.reduce((a, c) => a + c.cap, 0);
+    pen = 1 * kids[0].pen;
+  } else if (node.op === "R1") {
+    state = fCount === k ? "bad" : (fCount > 0 || anyDeg) ? "warn" : "ok";
+    cap = Math.min(...kids.map(c => c.cap));
+    pen = k * kids[0].pen;
+  } else if (node.op === "R5") {
+    state = fCount > 1 ? "bad" : (fCount === 1 || anyDeg) ? "warn" : "ok";
+    cap = (k - 1) * Math.min(...kids.map(c => c.cap));
+    pen = 4 * kids[0].pen;
+  } else if (node.op === "R6") {
+    state = fCount > 2 ? "bad" : (fCount > 0 || anyDeg) ? "warn" : "ok";
+    cap = (k - 2) * Math.min(...kids.map(c => c.cap));
+    pen = 6 * kids[0].pen;
+  }
+  return { label: node.op.replace("R", "RAID "), op: node.op, state, cap, pen, children: kids };
+}
+
+function treeView(el) {
+  let preset = "RAID 10 (6)";
+  const failed = new Set();
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const btns = Object.keys(TREES).map(name =>
+    bar.append("button").text(name).on("click", () => { preset = name; failed.clear(); render(); })
+  );
+  const reset = bar.append("button").text("Restore").on("click", () => { failed.clear(); render(); });
+  const status = bar.append("span").attr("class", "status");
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+
+  const STATE_FILL = { ok: "var(--rec)", warn: "var(--parity)", bad: "var(--fail)" };
+
+  function render() {
+    btns.forEach(b => b.classed("active", b.text() === preset));
+    const ev = evalNode(TREES[preset], failed);
+    const hier = d3.hierarchy(ev);
+    const W = 680, H = hier.height * 86 + 70;
+    d3.tree().size([W - 60, H - 70])(hier);
+
+    svgWrap.html("");
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+    const g = svg.append("g").attr("transform", "translate(30,34)");
+
+    g.selectAll("path.link").data(hier.links()).join("path").attr("class", "tree-link")
+      .attr("d", d3.linkVertical().x(d => d.x).y(d => d.y))
+      .attr("stroke", d => d.target.data.state === "bad" ? "var(--fail)" : "var(--line)");
+
+    const nodes = g.selectAll("g.node").data(hier.descendants()).join("g")
+      .attr("class", d => "tree-node" + (d.data.leaf !== undefined ? " leaf" : ""))
+      .attr("transform", d => `translate(${d.x},${d.y})`)
+      .on("click", (_, d) => {
+        if (d.data.leaf === undefined) return;
+        failed.has(d.data.leaf) ? failed.delete(d.data.leaf) : failed.add(d.data.leaf);
+        render();
+      });
+
+    nodes.append("rect").attr("x", -34).attr("y", -16).attr("width", 68).attr("height", 32).attr("rx", 5)
+      .attr("fill", d => d.data.leaf !== undefined
+        ? (d.data.state === "bad" ? "#fbecec" : "var(--surface)")
+        : STATE_FILL[d.data.state])
+      .attr("stroke", d => d.data.leaf !== undefined
+        ? (d.data.state === "bad" ? "var(--fail)" : "var(--ink)")
+        : "none")
+      .attr("stroke-dasharray", d => d.data.leaf !== undefined && d.data.state === "bad" ? "4 2" : null);
+
+    nodes.append("text").attr("y", 4).attr("text-anchor", "middle")
+      .attr("fill", d => d.data.leaf !== undefined ? (d.data.state === "bad" ? "var(--fail)" : "var(--ink)") : "#fff")
+      .text(d => d.data.label);
+
+    reset.attr("disabled", failed.size ? null : true);
+    status.attr("class", "status " + ev.state)
+      .text(ev.state === "ok" ? "optimal" : ev.state === "warn" ? "degraded" : "DATA LOST");
+    explain.text(`${preset}: usable capacity = ${ev.cap} disk(s), effective write penalty = ${ev.pen}×.\n` +
+      (failed.size === 0 ? "Click any physical disk at the bottom to watch its failure propagate up the operator tree."
+        : `Failed disks: ${[...failed].sort().map(d => "disk " + d).join(", ")}. Root node state: ${ev.state === "ok" ? "optimal" : ev.state === "warn" ? "degraded (readable)" : "FAILED"}.`));
+  }
+  render();
+}
+
+// --- 4. Nested comparison table ---
+function compareNested() {
+  const nIn = d3.select("#cmp3N"), sIn = d3.select("#cmp3S");
+  const ROWS = [
+    {
+      name: "RAID 10 (1+0)", min: 4, check: n => n % 2 === 0,
+      cap: n => n / 2, tol: n => `1 (≤${n / 2})`, surv2: n => (n - 2) / (n - 1), pen: 2,
+    },
+    {
+      name: "RAID 01 (0+1)", min: 4, check: n => n % 2 === 0,
+      cap: n => n / 2, tol: n => `1 (≤${n / 2})`, surv2: n => (n / 2 - 1) / (n - 1), pen: 2,
+    },
+    {
+      name: "RAID 50 (2 × R5)", min: 6, check: n => n >= 6 && n % 2 === 0,
+      cap: n => n - 2, tol: () => "1 (≤2)", surv2: n => (n / 2) / (n - 1), pen: 4,
+    },
+    {
+      name: "RAID 60 (2 × R6)", min: 8, check: n => n >= 8 && n % 2 === 0,
+      cap: n => n - 4, tol: () => "2 (≤4)", surv2: () => 1, pen: 6,
+    },
+  ];
+  const render = () => {
+    const n = +nIn.property("value"), size = +sIn.property("value");
+    const t = d3.select("#cmp3Table").html("").append("table");
+    t.append("tr").selectAll("th")
+      .data(["Level", "Usable", "Efficiency", "Survives", "2nd-fail survival", "Write penalty", "Read IOPS", "Write IOPS"])
+      .join("th").text(d => d);
+    ROWS.forEach(r => {
+      const tr = t.append("tr");
+      tr.append("td").text(r.name);
+      if (!r.check(n)) {
+        tr.append("td").attr("colspan", 7).attr("class", "na").text(`needs ≥ ${r.min} even disks`);
+        return;
+      }
+      const cap = r.cap(n), w = n / r.pen, s2 = Math.round(100 * r.surv2(n));
+      tr.append("td").text(`${cap * size} TB`);
+      tr.append("td").html(`${Math.round(100 * cap / n)}%<span class="bar" style="width:${(40 * cap) / n}px"></span>`);
+      tr.append("td").text(r.tol(n));
+      tr.append("td").text(`${s2}%`);
+      tr.append("td").text(`${r.pen}×`);
+      tr.append("td").text(`${n}·R`);
+      tr.append("td").html(`${+w.toFixed(2)}·R<span class="bar" style="width:${(40 * w) / n}px;background:var(--parity)"></span>`);
+    });
+  };
+  nIn.on("change", render); sIn.on("change", render);
+  render();
+}
+
+r10vs01View(document.getElementById("r10-vs-r01"));
+r5060View(document.getElementById("r50-60-viz"));
+treeView(document.getElementById("tree-viz"));
+compareNested();

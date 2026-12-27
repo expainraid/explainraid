@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 3: Nested &amp; Hybrid Levels</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="index.html">Ch 2</a> · <b>Ch 3</b></span></span>
+  <nav>
+    <a href="#r10-01">10 vs 01</a><a href="#r50-60">50 · 60</a>
+    <a href="#tree">Tree</a><a href="#compare3">Compare</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 3</p>
+  <h1>Nested &amp; hybrid levels</h1>
+  <p class="lede">Every RAID array exposes a single virtual block device. That means you can <b>compose</b> levels: group physical disks into sub-arrays, then stripe or mirror those sub-arrays together. The order of nesting changes failure survival dramatically.</p>
+</section>
+
+<section id="r10-01" class="level">
+  <h2><span class="tag">RAID 10 vs 01</span> Same disks, different failure survival</h2>
+  <p>Both combine striping (0) and mirroring (1) over an even number of disks <i>n</i> ≥ 4, with identical usable capacity (<code>n/2 × size</code>), write penalty (<code>2×</code>), and IOPS (<code>n·R</code> read, <code>(n/2)·R</code> write). The difference is which operator is on the inside:</p>
+  <ul class="facts">
+    <li><b>RAID 10 (1+0):</b> mirror pairs first, then stripe across the mirrors. Only losing <b>both disks of the same pair</b> kills the array.</li>
+    <li><b>RAID 01 (0+1):</b> stripe into two halves first, then mirror the two stripes. Losing <b>one disk in each half</b> kills both stripes and loses the array.</li>
+  </ul>
+  <p class="viz-caption"><b>Click any disk</b> to fail it in both layouts at once. Compare when RAID 10 survives while RAID 01 fails.</p>
+  <div class="viz" id="r10-vs-r01"></div>
+  <div class="aside">
+    <p><b>Why RAID 10 wins in practice.</b> With <i>n</i> disks, after 1 disk fails there are <code>n − 1</code> survivors. In RAID 10, only its single twin is fatal, so a second failure survives with probability <code>(n − 2) / (n − 1)</code>. In RAID 01, any of the <code>n/2</code> disks in the other stripe is fatal, leaving only <code>(n/2 − 1) / (n − 1)</code>. On 6 disks that is <b>80% vs 40%</b>; on 10 disks, <b>89% vs 44%</b>. Rebuild is also local in RAID 10: you copy one disk from its twin instead of re-mirroring an entire stripe.</p>
+  </div>
+</section>
+
+<section id="r50-60" class="level">
+  <h2><span class="tag">RAID 50 · 60</span> Striping parity groups</h2>
+  <p>A single very wide RAID 5 or RAID 6 array has a long rebuild window and high URE exposure. Splitting <i>n</i> disks into <i>g</i> smaller parity groups of <i>k</i> disks and striping (RAID 0) across them gives <b>RAID 50</b> (5+0) and <b>RAID 60</b> (6+0).</p>
+  <ul class="facts">
+    <li><b>RAID 50:</b> <i>g</i> groups of RAID 5 (<i>k</i> ≥ 3). Capacity <code>g·(k − 1)</code>. Survives <b>1 failure per group</b> (guaranteed 1, up to <i>g</i> if spread out). Write penalty stays <code>4×</code>.</li>
+    <li><b>RAID 60:</b> <i>g</i> groups of RAID 6 (<i>k</i> ≥ 4). Capacity <code>g·(k − 2)</code>. Survives <b>2 failures per group</b> (guaranteed 2, up to <i>2g</i>). Write penalty stays <code>6×</code>.</li>
+    <li><b>Why bother?</b> A failed disk only rebuilds inside its own <i>k</i>-disk group — fewer bits read, lower URE risk, and the other groups keep running at full speed. The price is spending parity disks in every group.</li>
+  </ul>
+  <p class="viz-caption"><b>Switch between RAID 50 and RAID 60</b>, then click disk headers to fail disks in either group. The outer RAID 0 fails as soon as any single group exceeds its tolerance.</p>
+  <div class="viz" id="r50-60-viz"></div>
+</section>
+
+<section id="tree" class="level">
+  <h2><span class="tag">Generalizing</span> RAID as a tree of operators</h2>
+  <p>Nested RAID is not a set of special cases — it is a <b>tree of block-device combinators</b>. Each internal node applies one rule (<code>RAID 0</code> stripe, <code>RAID 1</code> mirror, <code>RAID 5</code> single parity, <code>RAID 6</code> dual parity) to its children and exposes a single virtual device upward.</p>
+  <ul class="facts">
+    <li><b>Failure propagates upward:</b> a <code>RAID 0</code> node fails if <i>any</i> child fails; a <code>RAID 1</code> node fails only if <i>all</i> children fail; <code>RAID 5</code> / <code>RAID 6</code> fail if more than 1 / 2 children fail.</li>
+    <li><b>Write penalty multiplies:</b> <code>pen(parent) × pen(child)</code>. Striping over mirrors is <code>1 × 2 = 2×</code>; striping over RAID 5 is <code>1 × 4 = 4×</code>.</li>
+    <li><b>Rule of thumb:</b> put redundancy <b>low</b> in the tree (close to physical disks) and striping <b>high</b>. That shrinks rebuild domains and maximizes multi-failure survival — which is why RAID 10, 50, and 60 dominate over 01, 05, and 06.</li>
+  </ul>
+  <p class="viz-caption"><b>Pick a topology</b> and click physical disks at the bottom to watch failure status propagate up the tree.</p>
+  <div class="viz" id="tree-viz"></div>
+</section>
+
+<section id="compare3" class="level">
+  <h2><span class="tag">Compare</span> Nested levels on the same disks</h2>
+  <div class="controls">
+    <label>Disks <select id="cmp3N"><option>4</option><option>6</option><option selected>8</option><option>12</option><option>16</option></select></label>
+    <label>Disk size <select id="cmp3S"><option>1</option><option>4</option><option selected>8</option><option>16</option><option>24</option></select> TB</label>
+  </div>
+  <div class="table-wrap" id="cmp3Table"></div>
+  <p class="note">RAID 50 and 60 assume 2 equal groups (<i>g</i> = 2). 2nd-failure survival is the probability of surviving a second random disk failure given one disk has already failed. <code>R</code> is one disk's random IOPS.</p>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 3 draft · <a href="index.html">← Chapter 2: Standard levels</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter3.js"></script>
+</body>
+</html>
