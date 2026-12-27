@@ -344,6 +344,7 @@ function treeView(el) {
 
   const STATE_FILL = { ok: "var(--rec)", warn: "var(--parity)", bad: "var(--fail)" };
   const totalDisks = lvls => lvls.reduce((a, l) => a * l.k, 1);
+  const treeName = lvls => "RAID " + lvls.slice().reverse().map(l => l.op.slice(1)).join("");
 
   function clampLevels(changedIdx) {
     levels.forEach(l => { l.k = Math.max(l.k, MIN_K[l.op]); });
@@ -416,7 +417,9 @@ function treeView(el) {
         failed.clear(); render();
       });
     }
-    ctlBar.append("span").attr("class", "lvl-count").text(`${prod} disks`);
+    const badge = ctlBar.append("span").attr("class", "lvl-count");
+    badge.append("span").attr("class", "tree-badge").text(treeName(levels));
+    badge.append("span").text(` · ${prod} disks`);
   }
 
   function render() {
@@ -469,8 +472,9 @@ function treeView(el) {
 
     const { p1, p2 } = pairSurvival(tree, n);
     const eff = Math.round(100 * ev.cap / n);
+    const name = treeName(levels);
     const spec = levels.map(l => `${l.op.replace("R", "RAID ")}(×${l.k})`).join(" → ");
-    explain.text(`${active ? active + " · " : ""}${spec}\n` +
+    explain.text(`${name} · ${spec}\n` +
       `Usable: ${ev.cap}/${n} disks (${eff}%) · Write penalty: ${ev.pen}× · 1-fail survival: ${p1}% · 2-fail survival: ${p2}%.\n` +
       (failed.size === 0 ? "Click any physical disk at the bottom to watch its failure propagate up the tree."
         : `Failed: ${[...failed].sort((a, b) => a - b).map(d => "disk " + d).join(", ")} → root is ${ev.state === "ok" ? "optimal" : ev.state === "warn" ? "degraded (readable)" : "FAILED"}.`));

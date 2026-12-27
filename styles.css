@@ -107,7 +107,8 @@ button.active { background: var(--ink); color: var(--bg); }
 .lvl-tag { color: var(--muted); font-size: 11px; text-transform: uppercase; }
 .tree-arrow { color: var(--muted); }
 .mini-btn { font-size: 11.5px; padding: 3px 8px; }
-.lvl-count { margin-left: auto; color: var(--muted); font-size: 12px; }
+.lvl-count { margin-left: auto; color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 2px; }
+.tree-badge { background: var(--ink); color: var(--bg); padding: 1px 7px; border-radius: 3px; font-weight: 600; font-size: 12px; }
 .table-wrap { overflow-x: auto; }
 footer a { color: var(--muted); text-decoration: none; }
 footer a:hover { color: var(--ink); }
