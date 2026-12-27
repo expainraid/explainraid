@@ -71,6 +71,11 @@
   <p class="aside">Why XOR works: <code>x ⊕ x = 0</code>, so any single missing term equals the XOR of all the others. Fail a disk and watch every block on it reappear from its stripe-mates.</p>
   <p class="viz-caption"><b>Click a data block</b> to select it, then press Write or Read. Click a disk header to fail it. Compare the I/O counters with RAID 4: parity writes now spread over all disks.</p>
   <div class="viz" data-level="raid5" data-n="4" data-rebuild-demo data-io-demo></div>
+  <div class="aside">
+    <p><b>Per-stripe parity.</b> As in RAID 4, each parity block is the XOR of the data blocks in its own row only. What changes is <b>where</b> it lives: the parity disk rotates from row to row, so the inputs come from a different set of disks in each stripe.</p>
+    <p class="parity-live" id="raid5-parity"></p>
+    <p>A small write still costs <code>P′ = P ⊕ D<sub>old</sub> ⊕ D<sub>new</sub></code> (4 I/Os). But the parity half of that work lands on whichever disk holds that row's P, so concurrent writes to different stripes no longer queue on a single parity disk.</p>
+  </div>
 
   <h3 class="sub">The small-write penalty</h3>
   <p>Updating one block must keep P consistent without reading the whole stripe. That takes <b>read-modify-write</b>: <code>P′ = P ⊕ D ⊕ D′</code>. It costs 2 reads and 2 writes, so <b>4 I/Os</b> for each logical write. A <i>full-stripe</i> write skips the reads, because P is computed from the new data alone.</p>

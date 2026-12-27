@@ -187,8 +187,10 @@ export function arrayView(el, level, n) {
     if (box.empty()) return;
     const lines = grid.map(row => {
       const p = parityDisk(row), ds = d3.range(n).filter(d => row[d].type === "D");
-      return `P${row[p].idx} = ${ds.map(d => `D${row[d].idx}`).join(" ⊕ ")} = ` +
-        `${ds.map(d => hex(row[d].value)).join(" ⊕ ")} = ${hex(row[p].value)}`;
+      const byIdx = ds.slice().sort((a, b) => row[a].idx - row[b].idx);   // XOR is commutative; list in block order
+      return `P${row[p].idx} = ${byIdx.map(d => `D${row[d].idx}`).join(" ⊕ ")} = ` +
+        `${byIdx.map(d => hex(row[d].value)).join(" ⊕ ")} = ${hex(row[p].value)}` +
+        (level === "raid4" ? "" : `   (P on disk ${p}, data from disks ${ds.join(", ")})`);
     });
     box.text(lines.join("\n"));
   }
