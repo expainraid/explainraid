@@ -78,3 +78,6 @@ footer { text-align: center; font: 12px var(--mono); color: var(--muted); paddin
 .aside p { margin: 6px 0; }
 .parity-live { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; background: #ecebe5; padding: 6px 10px; border-radius: 4px; }
 div.aside { margin-top: 16px; }
+.cell.selectable { cursor: pointer; }
+.cell.selectable:hover rect { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.cell.sel rect { stroke: var(--ink); stroke-width: 3; stroke-dasharray: 5 3; }

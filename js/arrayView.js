@@ -54,6 +54,7 @@ export function arrayView(el, level, n) {
   const cellG = svg.selectAll(".cell").data(cells).join("g").attr("class", "cell")
     .attr("transform", k => `translate(${x(k.d)},${y(k.s)})`);
   cellG.append("rect").attr("width", CW).attr("height", CH);
+  if (ioDemo) cellG.filter(k => k.c.type === "D").classed("selectable", true).on("click", (_, k) => selectBlock(k));
   cellG.append("text").attr("class", "lbl").attr("x", CW / 2).attr("y", 15);
   cellG.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 29);
 
@@ -107,7 +108,8 @@ export function arrayView(el, level, n) {
   }
 
   function explainFor(level, f, lost, n) {
-    if (f === 0) return `Tolerates ${lv.tolerance === Infinity ? n - 1 : lv.tolerance} failure(s). Click a disk to fail it.`;
+    if (f === 0) return `Tolerates ${lv.tolerance === Infinity ? n - 1 : lv.tolerance} failure(s). ` +
+      (ioDemo ? "Click a data block to select it, or a disk header to fail the disk." : "Click a disk to fail it.");
     if (level === "raid0") return "No redundancy: every stripe lost a block, so every file larger than one chunk is damaged.";
     if (level === "raid1") return lost ? "All copies gone." : "Reads are served from a surviving copy. Nothing is computed.";
     if (lost) return `${f} failures exceed what ${lv.name} can solve: each stripe has ${level === "raid6" ? "2 equations" : "1 equation"}, now with more unknowns.`;
@@ -193,14 +195,21 @@ export function arrayView(el, level, n) {
 
   // --- Single-parity (RAID 4/5) read & write demo ---
   const parityDisk = row => row.findIndex(c => c.type === "P");
-  const pickBlock = () => {
-    const st = rnd() % stripes, row = grid[st];
-    const ds = d3.range(n).filter(d => row[d].type === "D");
-    return { st, row, d: ds[rnd() % ds.length] };
-  };
+  // The user picks the target block by clicking it: { s, d } or null.
+  let selected = null;
+  const pickBlock = () => selected && { st: selected.s, row: grid[selected.s], d: selected.d };
+  function selectBlock(k) {
+    selected = { s: k.s, d: k.d };
+    cellG.classed("sel", c => c.s === k.s && c.d === k.d);
+    const row = grid[k.s], p = parityDisk(row);
+    explain.text(`Selected D${k.c.idx} (disk ${k.d}, stripe s${k.s}). Current value: ${hex(k.c.value)}` +
+      (failed.has(k.d) ? " (disk failed: value is reconstructed from parity)" : "") +
+      `\nIts parity is P${row[p].idx} = ${hex(row[p].value)} on disk ${p}. Now press Write or Read.`);
+  }
   const recoverable = () => failed.size <= 1;
 
   function parityWrite() {
+    if (!selected) return explain.text("Click a data block (blue) to select it first.");
     if (!recoverable()) return explain.text("Array failed: more failures than parity can cover. Writes are refused.");
     const { st, row, d } = pickBlock(), p = parityDisk(row), old = row[d].value;
     let v = rnd(); while (v === old) v = rnd();   // a write that changes nothing would be confusing
@@ -236,6 +245,7 @@ export function arrayView(el, level, n) {
   }
 
   function parityRead() {
+    if (!selected) return explain.text("Click a data block (blue) to select it first.");
     if (!recoverable()) return explain.text("Array failed: the block may be unrecoverable.");
     const { st, row, d } = pickBlock();
     const reads = failed.has(d) ? d3.range(n).filter(i => i !== d) : [d];
