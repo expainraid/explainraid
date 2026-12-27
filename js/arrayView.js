@@ -199,6 +199,7 @@ export function arrayView(el, level, n) {
   let selected = null;
   const pickBlock = () => selected && { st: selected.s, row: grid[selected.s], d: selected.d };
   function selectBlock(k) {
+    if (rebuild) return;
     selected = { s: k.s, d: k.d };
     cellG.classed("sel", c => c.s === k.s && c.d === k.d);
     const row = grid[k.s], p = parityDisk(row);
@@ -209,6 +210,7 @@ export function arrayView(el, level, n) {
   const recoverable = () => failed.size <= 1;
 
   function parityWrite() {
+    if (rebuild) return;
     if (!selected) return explain.text("Click a data block (blue) to select it first.");
     if (!recoverable()) return explain.text("Array failed: more failures than parity can cover. Writes are refused.");
     const { st, row, d } = pickBlock(), p = parityDisk(row), old = row[d].value;
@@ -245,6 +247,7 @@ export function arrayView(el, level, n) {
   }
 
   function parityRead() {
+    if (rebuild) return;
     if (!selected) return explain.text("Click a data block (blue) to select it first.");
     if (!recoverable()) return explain.text("Array failed: the block may be unrecoverable.");
     const { st, row, d } = pickBlock();
