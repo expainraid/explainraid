@@ -16,11 +16,16 @@ export function arrayView(el, level, n) {
     writeBtn = bar.append("button").text("Write a block").on("click", mirrorWrite);
     readBtn = bar.append("button").text("Read a block").on("click", mirrorRead);
   }
+  const ioDemo = el.hasAttribute("data-io-demo");
+  if (ioDemo) {
+    bar.append("button").text("Write a block").on("click", parityWrite);
+    bar.append("button").text("Read a block").on("click", parityRead);
+  }
   let rebuildBtn;
   if (el.hasAttribute("data-rebuild-demo")) rebuildBtn = bar.append("button").text("Replace & rebuild").on("click", rebuildDisk);
   const status = bar.append("span").attr("class", "status");
 
-  const W = LEFT + n * CW + (n - 1) * GAP, H = TOP + stripes * (CH + VGAP) + 10;
+  const W = LEFT + n * CW + (n - 1) * GAP, H = TOP + stripes * (CH + VGAP) + 10 + (ioDemo ? 20 : 0);
   const svg = d3.select(el).append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.25 + "px");
   const explain = d3.select(el).append("div").attr("class", "explain");
   const x = d => LEFT + d * (CW + GAP), y = s => TOP + s * (CH + VGAP);
@@ -36,6 +41,11 @@ export function arrayView(el, level, n) {
     });
   disks.append("rect").attr("class", "disk-body").attr("x", -5).attr("y", 0)
     .attr("width", CW + 10).attr("height", H - 4).attr("rx", 6);
+  // Per-disk physical I/O counters (parity I/O demo only).
+  const ioCount = new Array(n).fill(0);
+  const ioText = disks.append("text").attr("class", "stripe-label io-count").attr("x", CW / 2)
+    .attr("y", H - 12).attr("text-anchor", "middle").text(ioDemo ? "I/O 0" : "");
+  const bumpIO = ds => { ds.forEach(d => ioCount[d]++); ioText.text(d => `I/O ${ioCount[d]}`); };
   disks.append("text").attr("class", "disk-label").attr("x", CW / 2).attr("y", 20)
     .attr("text-anchor", "middle").text(d => `disk ${d}`);
 
@@ -168,6 +178,54 @@ export function arrayView(el, level, n) {
     explain.text(`Logical write D${grid[s][0].idx} ← ${hex(v)}: ${targets.size()} physical write(s), issued in parallel.` +
       (failed.size ? `\nDisk ${[...failed].join(", ")} missed it: its copy is now stale (grey) until resync.` : ""));
   }
+  // --- Single-parity (RAID 4/5) read & write demo ---
+  const parityDisk = row => row.findIndex(c => c.type === "P");
+  const pickBlock = () => {
+    const st = rnd() % stripes, row = grid[st];
+    const ds = d3.range(n).filter(d => row[d].type === "D");
+    return { st, row, d: ds[rnd() % ds.length] };
+  };
+  const recoverable = () => failed.size <= 1;
+
+  function parityWrite() {
+    if (!recoverable()) return explain.text("Array failed: more failures than parity can cover. Writes are refused.");
+    const { st, row, d } = pickBlock(), p = parityDisk(row), v = rnd(), old = row[d].value;
+    const others = d3.range(n).filter(i => i !== d && i !== p);
+    let reads, writes, how;
+    if (failed.has(d)) {
+      // Target disk is gone: P' = XOR of the other data blocks and the new value.
+      reads = others; writes = [p];
+      how = `disk ${d} is failed, so the block is not written. Its new value lives only in parity:\n` +
+        `read the other data blocks, then P′ = ${[...others.map(i => hex(row[i].value)), hex(v)].join(" ⊕ ")}`;
+    } else if (failed.has(p)) {
+      reads = []; writes = [d];
+      how = `parity disk ${p} is failed, so only the data is written. This stripe now has no redundancy.`;
+    } else {
+      reads = [d, p]; writes = [d, p];
+      how = `read-modify-write: read old D${row[d].idx} and P${row[p].idx}, then\n` +
+        `P′ = ${hex(row[p].value)} ⊕ ${hex(old)} ⊕ ${hex(v)} = ${hex(row[p].value ^ old ^ v)}, write D and P`;
+    }
+    row[d].value = v;
+    row[p].value = row.filter(c => c.type === "D").reduce((a, c) => a ^ c.value, 0);
+    render(true);
+    bumpIO([...reads, ...writes]);
+    flash(cellG.filter(k => k.s === st && writes.includes(k.d)), "var(--ink)");
+    flash(cellG.filter(k => k.s === st && reads.includes(k.d) && !writes.includes(k.d)), "var(--rec)");
+    explain.text(`Write D${row[d].idx} ← ${hex(v)} (stripe s${st}): ${reads.length} read(s) + ${writes.length} write(s).\n${how}` +
+      (level === "raid4" && !failed.has(p) ? `\nParity disk ${p} took I/O again: ${ioCount[p]} so far.` : ""));
+  }
+
+  function parityRead() {
+    if (!recoverable()) return explain.text("Array failed: the block may be unrecoverable.");
+    const { st, row, d } = pickBlock();
+    const reads = failed.has(d) ? d3.range(n).filter(i => i !== d) : [d];
+    bumpIO(reads);
+    flash(cellG.filter(k => k.s === st && reads.includes(k.d)), "var(--rec)");
+    explain.text(failed.has(d)
+      ? `Read D${row[d].idx}: disk ${d} is failed, so read all ${reads.length} other blocks of stripe s${st} and XOR them = ${hex(row[d].value)}.\nOne degraded read costs ${reads.length} I/Os.`
+      : `Read D${row[d].idx} from disk ${d}: 1 I/O. Parity is not touched, and reads on different data disks run in parallel.`);
+  }
+
   function mirrorRead() {
     const alive = d3.range(n).filter(d => !failed.has(d));
     if (!alive.length) return explain.text("No surviving copy.");
