@@ -33,9 +33,6 @@ export function arrayView(el, level, n) {
     .attr("width", CW + 10).attr("height", H - 4).attr("rx", 6);
   disks.append("text").attr("class", "disk-label").attr("x", CW / 2).attr("y", 20)
     .attr("text-anchor", "middle").text(d => `disk ${d}`);
-  disks.append("g").attr("class", "xm").attr("opacity", 0)
-    .selectAll("line").data([[0, CW], [CW, 0]]).join("line").attr("class", "xmark")
-    .attr("x1", a => a[0]).attr("y1", 30).attr("x2", a => a[1]).attr("y2", H - 14).attr("opacity", .35);
 
   const cells = [];
   grid.forEach((row, s) => row.forEach((c, d) => cells.push({ s, d, c })));
@@ -45,10 +42,17 @@ export function arrayView(el, level, n) {
   cellG.append("text").attr("class", "lbl").attr("x", CW / 2).attr("y", 15);
   cellG.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 29);
 
+  // Failure cross: drawn after the cells so it sits on top; semi-transparent so labels stay readable.
+  const crosses = svg.selectAll(".xm").data(d3.range(n)).join("g").attr("class", "xm")
+    .attr("transform", d => `translate(${x(d)},0)`).attr("opacity", 0);
+  crosses.selectAll("line").data([[0, CW], [CW, 0]]).join("line").attr("class", "xmark")
+    .attr("x1", a => a[0]).attr("y1", 30).attr("x2", a => a[1]).attr("y2", H - 14);
+
   function render() {
     const rec = grid.map(row => recoverStripe(level, row, failed));
     const lost = rec.some(r => r.some(v => v === null));
-    disks.classed("failed", d => failed.has(d)).select(".xm").attr("opacity", d => (failed.has(d) ? 1 : 0));
+    disks.classed("failed", d => failed.has(d));
+    crosses.attr("opacity", d => (failed.has(d) ? 1 : 0));
 
     cellG.each(function (k) {
       const g = d3.select(this), onFailed = failed.has(k.d), v = rec[k.s][k.d];
