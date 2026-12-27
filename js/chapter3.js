@@ -263,19 +263,25 @@ function r5060View(el) {
 }
 
 // --- 3. Operator Tree explorer ---
-const TREES = {
-  "RAID 10 (6)": { op: "R0", ch: [{ op: "R1", ch: [0, 1] }, { op: "R1", ch: [2, 3] }, { op: "R1", ch: [4, 5] }] },
-  "RAID 01 (6)": { op: "R1", ch: [{ op: "R0", ch: [0, 1, 2] }, { op: "R0", ch: [3, 4, 5] }] },
-  "RAID 50 (8)": { op: "R0", ch: [{ op: "R5", ch: [0, 1, 2, 3] }, { op: "R5", ch: [4, 5, 6, 7] }] },
-  "RAID 60 (8)": { op: "R0", ch: [{ op: "R6", ch: [0, 1, 2, 3] }, { op: "R6", ch: [4, 5, 6, 7] }] },
-  "RAID 100 (8)": {
-    op: "R0",
-    ch: [
-      { op: "R0", ch: [{ op: "R1", ch: [0, 1] }, { op: "R1", ch: [2, 3] }] },
-      { op: "R0", ch: [{ op: "R1", ch: [4, 5] }, { op: "R1", ch: [6, 7] }] },
-    ],
-  },
+const MIN_K = { R0: 2, R1: 2, R5: 3, R6: 4 };
+const MAX_DISKS = 16;
+const TREE_PRESETS = {
+  "RAID 10": [{ op: "R0", k: 3 }, { op: "R1", k: 2 }],
+  "RAID 01": [{ op: "R1", k: 2 }, { op: "R0", k: 3 }],
+  "RAID 50": [{ op: "R0", k: 2 }, { op: "R5", k: 4 }],
+  "RAID 60": [{ op: "R0", k: 2 }, { op: "R6", k: 4 }],
+  "RAID 100": [{ op: "R0", k: 2 }, { op: "R0", k: 2 }, { op: "R1", k: 2 }],
 };
+
+function buildTree(levels) {
+  let nextDisk = 0;
+  function make(depth) {
+    if (depth === levels.length) return nextDisk++;
+    const { op, k } = levels[depth];
+    return { op, ch: d3.range(k).map(() => make(depth + 1)) };
+  }
+  return { tree: make(0), n: nextDisk };
+}
 
 function evalNode(node, failed) {
   if (typeof node === "number") {
@@ -307,31 +313,127 @@ function evalNode(node, failed) {
   return { label: node.op.replace("R", "RAID "), op: node.op, state, cap, pen, children: kids };
 }
 
+function pairSurvival(tree, n) {
+  let ok1 = 0, ok2 = 0, pairs = 0;
+  for (let a = 0; a < n; a++) {
+    if (evalNode(tree, new Set([a])).state !== "bad") ok1++;
+    for (let b = a + 1; b < n; b++) {
+      pairs++;
+      if (evalNode(tree, new Set([a, b])).state !== "bad") ok2++;
+    }
+  }
+  return { p1: Math.round(100 * ok1 / n), p2: Math.round(100 * ok2 / pairs) };
+}
+
 function treeView(el) {
-  let preset = "RAID 10 (6)";
+  let levels = TREE_PRESETS["RAID 10"].map(l => ({ ...l }));
   const failed = new Set();
   const root = d3.select(el);
   const bar = root.append("div").attr("class", "toolbar");
-  const btns = Object.keys(TREES).map(name =>
-    bar.append("button").text(name).on("click", () => { preset = name; failed.clear(); render(); })
+  const presetBtns = Object.keys(TREE_PRESETS).map(name =>
+    bar.append("button").text(name).on("click", () => {
+      levels = TREE_PRESETS[name].map(l => ({ ...l }));
+      failed.clear(); render();
+    })
   );
   const reset = bar.append("button").text("Restore").on("click", () => { failed.clear(); render(); });
   const status = bar.append("span").attr("class", "status");
+  const ctlBar = root.append("div").attr("class", "tree-controls");
   const svgWrap = root.append("div");
   const explain = root.append("div").attr("class", "explain");
 
   const STATE_FILL = { ok: "var(--rec)", warn: "var(--parity)", bad: "var(--fail)" };
+  const totalDisks = lvls => lvls.reduce((a, l) => a * l.k, 1);
+
+  function clampLevels(changedIdx) {
+    levels.forEach(l => { l.k = Math.max(l.k, MIN_K[l.op]); });
+    // Trim other levels first if total disks exceeds MAX_DISKS
+    while (totalDisks(levels) > MAX_DISKS) {
+      let trimmed = false;
+      for (let i = levels.length - 1; i >= 0; i--) {
+        if (i !== changedIdx && levels[i].k > MIN_K[levels[i].op]) {
+          levels[i].k--; trimmed = true; break;
+        }
+      }
+      if (!trimmed && levels[changedIdx].k > MIN_K[levels[changedIdx].op]) {
+        levels[changedIdx].k--; trimmed = true;
+      }
+      if (!trimmed) break;
+    }
+  }
+
+  function matchPreset() {
+    for (const [name, p] of Object.entries(TREE_PRESETS)) {
+      if (p.length === levels.length && p.every((l, i) => l.op === levels[i].op && l.k === levels[i].k)) return name;
+    }
+    return null;
+  }
+
+  function renderControls() {
+    ctlBar.html("");
+    const prod = totalDisks(levels);
+    levels.forEach((lv, i) => {
+      if (i > 0) ctlBar.append("span").attr("class", "tree-arrow").text("→");
+      const grp = ctlBar.append("span").attr("class", "tree-lvl");
+      const role = i === 0 ? "outer" : i === levels.length - 1 ? "inner" : "mid";
+      grp.append("span").attr("class", "lvl-tag").text(`L${i + 1} ${role}`);
+
+      const otherProd = prod / lv.k;
+      const opSel = grp.append("select").on("change", function () {
+        lv.op = this.value;
+        lv.k = Math.max(lv.k, MIN_K[lv.op]);
+        clampLevels(i);
+        failed.clear(); render();
+      });
+      ["R0", "R1", "R5", "R6"].forEach(op => {
+        const minTotal = levels.reduce((a, l, idx) => a * (idx === i ? MIN_K[op] : MIN_K[l.op]), 1);
+        opSel.append("option").attr("value", op)
+          .property("selected", lv.op === op)
+          .attr("disabled", minTotal > MAX_DISKS ? true : null)
+          .text(op.replace("R", "RAID "));
+      });
+
+      grp.append("span").text("×");
+      const maxK = Math.max(MIN_K[lv.op], Math.min(6, Math.floor(MAX_DISKS / otherProd)));
+      const kSel = grp.append("select").on("change", function () {
+        lv.k = +this.value;
+        failed.clear(); render();
+      });
+      for (let k = MIN_K[lv.op]; k <= maxK; k++) {
+        kSel.append("option").attr("value", k).property("selected", lv.k === k).text(k);
+      }
+    });
+
+    if (levels.length < 3 && prod * 2 <= MAX_DISKS) {
+      ctlBar.append("button").attr("class", "mini-btn").text("+ Level").on("click", () => {
+        levels.push({ op: "R1", k: 2 });
+        failed.clear(); render();
+      });
+    }
+    if (levels.length > 2) {
+      ctlBar.append("button").attr("class", "mini-btn").text("− Level").on("click", () => {
+        levels.pop();
+        failed.clear(); render();
+      });
+    }
+    ctlBar.append("span").attr("class", "lvl-count").text(`${prod} disks`);
+  }
 
   function render() {
-    btns.forEach(b => b.classed("active", b.text() === preset));
-    const ev = evalNode(TREES[preset], failed);
+    const active = matchPreset();
+    presetBtns.forEach(b => b.classed("active", b.text() === active));
+    renderControls();
+
+    const { tree, n } = buildTree(levels);
+    const ev = evalNode(tree, failed);
     const hier = d3.hierarchy(ev);
-    const W = 680, H = hier.height * 86 + 70;
-    d3.tree().size([W - 60, H - 70])(hier);
+    const compact = n > 10;
+    const W = Math.max(680, n * (compact ? 48 : 66)), H = hier.height * 86 + 70;
+    d3.tree().size([W - 64, H - 70])(hier);
 
     svgWrap.html("");
-    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
-    const g = svg.append("g").attr("transform", "translate(30,34)");
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", Math.min(W * 1.15, 860) + "px");
+    const g = svg.append("g").attr("transform", "translate(32,34)");
 
     g.selectAll("path.link").data(hier.links()).join("path").attr("class", "tree-link")
       .attr("d", d3.linkVertical().x(d => d.x).y(d => d.y))
@@ -346,7 +448,9 @@ function treeView(el) {
         render();
       });
 
-    nodes.append("rect").attr("x", -34).attr("y", -16).attr("width", 68).attr("height", 32).attr("rx", 5)
+    const boxW = d => (d.data.leaf !== undefined && compact ? 38 : 66);
+    nodes.append("rect")
+      .attr("x", d => -boxW(d) / 2).attr("y", -16).attr("width", boxW).attr("height", 32).attr("rx", 5)
       .attr("fill", d => d.data.leaf !== undefined
         ? (d.data.state === "bad" ? "#fbecec" : "var(--surface)")
         : STATE_FILL[d.data.state])
@@ -357,14 +461,19 @@ function treeView(el) {
 
     nodes.append("text").attr("y", 4).attr("text-anchor", "middle")
       .attr("fill", d => d.data.leaf !== undefined ? (d.data.state === "bad" ? "var(--fail)" : "var(--ink)") : "#fff")
-      .text(d => d.data.label);
+      .text(d => (d.data.leaf !== undefined && compact ? `d${d.data.leaf}` : d.data.label));
 
     reset.attr("disabled", failed.size ? null : true);
     status.attr("class", "status " + ev.state)
       .text(ev.state === "ok" ? "optimal" : ev.state === "warn" ? "degraded" : "DATA LOST");
-    explain.text(`${preset}: usable capacity = ${ev.cap} disk(s), effective write penalty = ${ev.pen}×.\n` +
-      (failed.size === 0 ? "Click any physical disk at the bottom to watch its failure propagate up the operator tree."
-        : `Failed disks: ${[...failed].sort().map(d => "disk " + d).join(", ")}. Root node state: ${ev.state === "ok" ? "optimal" : ev.state === "warn" ? "degraded (readable)" : "FAILED"}.`));
+
+    const { p1, p2 } = pairSurvival(tree, n);
+    const eff = Math.round(100 * ev.cap / n);
+    const spec = levels.map(l => `${l.op.replace("R", "RAID ")}(×${l.k})`).join(" → ");
+    explain.text(`${active ? active + " · " : ""}${spec}\n` +
+      `Usable: ${ev.cap}/${n} disks (${eff}%) · Write penalty: ${ev.pen}× · 1-fail survival: ${p1}% · 2-fail survival: ${p2}%.\n` +
+      (failed.size === 0 ? "Click any physical disk at the bottom to watch its failure propagate up the tree."
+        : `Failed: ${[...failed].sort((a, b) => a - b).map(d => "disk " + d).join(", ")} → root is ${ev.state === "ok" ? "optimal" : ev.state === "warn" ? "degraded (readable)" : "FAILED"}.`));
   }
   render();
 }
