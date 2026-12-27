@@ -4,7 +4,6 @@ const ROWS = [
   { name: "RAID 1 (n-way)", min: 2, cap: () => 1, tol: n => `${n - 1}`, r: n => n, pen: n => n, wr: () => 1 },
   { name: "RAID 5", min: 3, cap: n => n - 1, tol: () => "1", r: n => n, pen: 4 },
   { name: "RAID 6", min: 4, cap: n => n - 2, tol: () => "2", r: n => n, pen: 6 },
-  { name: "RAID 10", min: 4, even: true, cap: n => n / 2, tol: n => `1 (≤${n / 2} if lucky)`, r: n => n, pen: 2 },
 ];
 
 export function compareTable() {
