@@ -375,26 +375,26 @@ function compareNested() {
   const ROWS = [
     {
       name: "RAID 10 (1+0)", min: 4, check: n => n % 2 === 0,
-      cap: n => n / 2, tol: n => `1 (≤${n / 2})`, surv2: n => (n - 2) / (n - 1), pen: 2,
+      cap: n => n / 2, tol: n => `1–${n / 2}`, surv2: n => (n - 2) / (n - 1), pen: 2,
     },
     {
       name: "RAID 01 (0+1)", min: 4, check: n => n % 2 === 0,
-      cap: n => n / 2, tol: n => `1 (≤${n / 2})`, surv2: n => (n / 2 - 1) / (n - 1), pen: 2,
+      cap: n => n / 2, tol: n => `1–${n / 2}`, surv2: n => (n / 2 - 1) / (n - 1), pen: 2,
     },
     {
       name: "RAID 50 (2 × R5)", min: 6, check: n => n >= 6 && n % 2 === 0,
-      cap: n => n - 2, tol: () => "1 (≤2)", surv2: n => (n / 2) / (n - 1), pen: 4,
+      cap: n => n - 2, tol: () => "1–2", surv2: n => (n / 2) / (n - 1), pen: 4,
     },
     {
       name: "RAID 60 (2 × R6)", min: 8, check: n => n >= 8 && n % 2 === 0,
-      cap: n => n - 4, tol: () => "2 (≤4)", surv2: () => 1, pen: 6,
+      cap: n => n - 4, tol: () => "2–4", surv2: () => 1, pen: 6,
     },
   ];
   const render = () => {
     const n = +nIn.property("value"), size = +sIn.property("value");
     const t = d3.select("#cmp3Table").html("").append("table");
     t.append("tr").selectAll("th")
-      .data(["Level", "Usable", "Efficiency", "Survives", "2nd-fail survival", "Write penalty", "Read IOPS", "Write IOPS"])
+      .data(["Level", "Usable", "Efficiency", "Up to", "2nd-fail survival", "Write penalty", "Read IOPS", "Write IOPS"])
       .join("th").text(d => d);
     ROWS.forEach(r => {
       const tr = t.append("tr");
