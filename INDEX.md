@@ -1,0 +1,88 @@
+# ExplainRAID — Concept Index (draft)
+
+Audience: developers vaguely familiar with RAID who want a solid grasp of the fundamentals.
+Tone: rigorous, fast-paced. One idea per section, one interactive visual per idea.
+
+Legend: [V] = key visual/interaction idea. Mark edits with `>` comments or just rewrite freely.
+
+---
+
+## 0. Why RAID
+- 0.1 The problem: disks are slow, small, and they fail
+  [V] A single disk: throughput bar + failure "dice roll" (AFR / MTTF)
+- 0.2 Three goals that trade off: capacity, performance, reliability
+  [V] Triangle slider showing where each RAID level sits
+- 0.3 RAID is not backup (deletes, corruption, ransomware replicate instantly)
+
+## 1. Building Blocks
+- 1.1 Blocks, sectors, and the logical address space
+  [V] Logical block addresses mapping onto physical disks
+- 1.2 Striping: stripe unit (chunk), stripe width, stripe
+  [V] Animated write of a file split into chunks across N disks; chunk size slider
+- 1.3 Mirroring: identical copies
+  [V] Write fans out to all mirrors; read served by any
+- 1.4 Parity: XOR as the core trick
+  [V] Interactive bit grid: flip bits, watch parity update; delete a disk, rebuild it
+- 1.5 Beyond XOR: why two failures need a second, independent equation (Reed–Solomon / Galois field intuition, no heavy math)
+
+## 2. The Standard Levels
+For each: layout, usable capacity, fault tolerance, read/write cost, typical use.
+- 2.1 RAID 0 — striping, zero redundancy
+- 2.2 RAID 1 — mirroring
+- 2.3 RAID 2 & 3 — historical (bit/byte striping, dedicated ECC/parity); why they died
+- 2.4 RAID 4 — block striping + dedicated parity disk; the parity bottleneck
+- 2.5 RAID 5 — distributed (rotating) parity
+  [V] Parity rotation layouts: left/right, symmetric/asymmetric
+- 2.6 RAID 6 — dual parity (P + Q)
+- 2.7 Comparison table
+  [V] Pick N disks + size → live table of capacity, tolerance, IOPS factors
+
+## 3. Nested & Hybrid Levels
+- 3.1 RAID 10 vs RAID 01 — same disks, different failure survival
+  [V] Kill disks interactively; compare which survive
+- 3.2 RAID 50 / RAID 60
+- 3.3 Generalizing: "RAID as a tree of operators"
+
+## 4. Performance Model
+- 4.1 Sequential vs random I/O; throughput vs IOPS vs latency
+- 4.2 Read performance per level (and degraded-mode reads)
+- 4.3 The write penalty: read-modify-write vs full-stripe write
+  [V] Step-through of a small write on RAID 5: read old data, read old parity, write both (4 I/Os)
+- 4.4 Write penalty table (0:1, 1:2, 5:4, 6:6) and computing effective IOPS
+- 4.5 Chunk size and alignment: choosing stripe size for the workload; misalignment cost
+
+## 5. Failure, Degradation, Rebuild
+- 5.1 States: optimal → degraded → rebuilding → optimal (or failed)
+  [V] State machine with a timeline
+- 5.2 Reconstruction on the fly: serving reads from parity
+- 5.3 Rebuild: time, load on surviving disks, hot spares
+- 5.4 The rebuild window risk: second failure, correlated failures (same batch, same age)
+- 5.5 URE (unrecoverable read error) math: why big-disk RAID 5 is risky
+  [V] Calculator: disk size × count × URE rate → probability of clean rebuild
+- 5.6 MTTDL intuition (mean time to data loss) and its limits
+
+## 6. Consistency & Integrity
+- 6.1 The write hole: crash mid-stripe leaves parity inconsistent
+  [V] Power-cut button during a stripe write
+- 6.2 Mitigations: battery/flash-backed cache, journaling, write-intent bitmaps, partial parity logs
+- 6.3 Silent data corruption (bit rot) — RAID detects parity mismatch, but which copy is right?
+- 6.4 Scrubbing: periodic verification
+
+## 7. Implementations
+- 7.1 Hardware RAID controllers vs software RAID (Linux md, Windows Storage Spaces) vs "fake RAID"
+- 7.2 Integrated volume manager + filesystem: ZFS (RAID-Z, checksums, variable stripe — closes the write hole), Btrfs
+- 7.3 Erasure coding at scale (k+m, distributed storage like Ceph/object stores) as RAID's descendant
+- 7.4 SSDs change the picture: TRIM, write amplification, simultaneous wear-out
+
+## 8. Choosing a Level (wrap-up)
+- 8.1 Decision guide by workload (DB, VM host, media archive, home NAS)
+- 8.2 Common misconceptions checklist
+- 8.3 Glossary
+
+---
+
+## Open questions
+- Depth of Reed–Solomon math in 1.5: intuition only, or optional deep dive?
+- Include RAID 2/3 at all, or a single "historical" sidebar?
+- Linux `mdadm` hands-on examples, or stay implementation-agnostic until §7?
+- Single long scrolling page vs. chaptered navigation?
