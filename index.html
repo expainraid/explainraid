@@ -77,6 +77,16 @@
     <p>A small write still costs <code>P′ = P ⊕ D<sub>old</sub> ⊕ D<sub>new</sub></code> (4 I/Os). But the parity half of that work lands on whichever disk holds that row's P, so concurrent writes to different stripes no longer queue on a single parity disk.</p>
   </div>
 
+  <div class="aside">
+    <p><b>Rebuild time and the second failure.</b> The animation rebuilds 4 stripes in seconds. A real rebuild must read <b>every sector of every surviving disk</b> and write every sector of the new one, whether or not it holds data (md and hardware RAID don't know which blocks are in use). The lower bound is <code>disk size ÷ sustained write speed</code>: a 16 TB disk at ~180 MB/s takes about <b>25 hours</b>. Under production load, with the rebuild throttled to ~50 MB/s, that becomes <b>~90 hours</b>.</p>
+    <p>For that whole window the array is degraded with <b>zero redundancy</b>, and two things can end it:</p>
+    <ul class="facts">
+      <li><b>A second disk failure.</b> Failures are correlated: disks from the same batch, of the same age, in the same enclosure, now all hammered at full sequential load by the rebuild.</li>
+      <li><b>An unrecoverable read error (URE).</b> A sector that can't be read on a surviving disk has no parity left to repair it. Rebuilding 4 × 16 TB means reading 3 × 16 TB = 3.84·10¹⁴ bits. At a spec-sheet rate of 1 URE per 10¹⁴ bits, <code>P(clean rebuild) ≈ e<sup>−3.84</sup> ≈ 2%</code>; at 1 per 10¹⁵ (enterprise drives) it is ≈ 68%.</li>
+    </ul>
+    <p>Spec-sheet URE rates are worst-case upper bounds, and real drives usually do better. Linux md also fails just the affected stripe and records it in a bad-block log, rather than aborting the whole rebuild. But the trend is real: disk capacity has grown far faster than disk speed or error rates have improved. That is why large arrays use <b>RAID 6</b> (or RAID-Z2/Z3), and why scrubbing finds latent bad sectors <i>before</i> a rebuild needs them. Chapter 5 covers this in depth.</p>
+  </div>
+
   <h3 class="sub">The small-write penalty</h3>
   <p>Updating one block must keep P consistent without reading the whole stripe. That takes <b>read-modify-write</b>: <code>P′ = P ⊕ D ⊕ D′</code>. It costs 2 reads and 2 writes, so <b>4 I/Os</b> for each logical write. A <i>full-stripe</i> write skips the reads, because P is computed from the new data alone.</p>
   <div class="rmw" id="rmw"></div>
