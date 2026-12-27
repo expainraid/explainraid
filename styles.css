@@ -75,3 +75,6 @@ footer { text-align: center; font: 12px var(--mono); color: var(--muted); paddin
 .disk.rebuilding .disk-body { stroke: var(--data); stroke-width: 2; stroke-dasharray: 6 3; }
 .cell.empty text { fill: var(--muted); }
 .viz-caption { font-size: 14px; color: #3b3d40; margin: 16px 0 -6px; }
+.aside p { margin: 6px 0; }
+.parity-live { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; background: #ecebe5; padding: 6px 10px; border-radius: 4px; }
+div.aside { margin-top: 16px; }

@@ -58,6 +58,11 @@
   </div>
   <p class="viz-caption">Diagram: <b>RAID 4</b> with 4 disks. Disks 0–2 hold data, and <b>disk 3 is the dedicated parity disk</b>. Write a few blocks and compare the per-disk I/O counters: every write lands on disk 3. RAID 2 and 3 are not shown.</p>
   <div class="viz" data-level="raid4" data-n="4" data-io-demo></div>
+  <div class="aside">
+    <p><b>Where do the parity inputs come from?</b> A parity block protects only its own <b>stripe</b>, which is one row of the diagram. <code>P<sub>s</sub></code> on disk 3 is the XOR of the data blocks in row <i>s</i> on disks 0–2, compared byte by byte (bit by bit, in fact). Blocks in other rows never take part.</p>
+    <p class="parity-live" id="raid4-parity"></p>
+    <p>On a <b>small write</b> the other data blocks are <i>not</i> read. The inputs are the old data and old parity (read from their disks) and the new data (from the host): <code>P′ = P ⊕ D<sub>old</sub> ⊕ D<sub>new</sub></code>. XORing <code>D<sub>old</sub></code> in again cancels its old contribution, because <code>x ⊕ x = 0</code>. Only when a data disk has failed must the surviving blocks of the row be read instead.</p>
+  </div>
 </section>
 
 <section id="raid5" class="level">

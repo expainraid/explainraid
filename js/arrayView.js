@@ -103,6 +103,7 @@ export function arrayView(el, level, n) {
     rebuildBtn?.attr("disabled", f === 1 && !rebuild ? null : true);
 
     if (!keepExplain) explain.text(explainFor(level, f, lost, n));
+    if (ioDemo) renderParityExample();
   }
 
   function explainFor(level, f, lost, n) {
@@ -178,6 +179,18 @@ export function arrayView(el, level, n) {
     explain.text(`Logical write D${grid[s][0].idx} ← ${hex(v)}: ${targets.size()} physical write(s), issued in parallel.` +
       (failed.size ? `\nDisk ${[...failed].join(", ")} missed it: its copy is now stale (grey) until resync.` : ""));
   }
+  // Live worked example: each stripe's parity from the blocks in its own row.
+  function renderParityExample() {
+    const box = d3.select(`#${level}-parity`);
+    if (box.empty()) return;
+    const lines = grid.map(row => {
+      const p = parityDisk(row), ds = d3.range(n).filter(d => row[d].type === "D");
+      return `P${row[p].idx} = ${ds.map(d => `D${row[d].idx}`).join(" ⊕ ")} = ` +
+        `${ds.map(d => hex(row[d].value)).join(" ⊕ ")} = ${hex(row[p].value)}`;
+    });
+    box.text(lines.join("\n"));
+  }
+
   // --- Single-parity (RAID 4/5) read & write demo ---
   const parityDisk = row => row.findIndex(c => c.type === "P");
   const pickBlock = () => {
