@@ -46,6 +46,7 @@
     <li><b>Degraded:</b> nothing needs computing. The remaining copies serve every request. A rebuild is a plain copy.</li>
   </ul>
   <div class="viz" data-level="raid1" data-n="2" data-mirror-demo></div>
+  <p class="aside"><b>Re-add or replace?</b> Re-add the same disk when it dropped out for a <b>transient</b> reason and the disk itself is healthy: a loose cable, a power glitch, a controller reset, a command timeout, or removal for maintenance. With a write-intent bitmap, only the regions written while it was away are resynced (<code>mdadm --re-add</code>), which takes minutes instead of hours. <b>Replace</b> it when the media is failing: read errors, a growing count of reallocated or pending sectors in SMART, or a disk that keeps dropping out. A disk that failed once under load is likely to fail again during the next rebuild. A replacement always needs a full copy.</p>
 </section>
 
 <section id="raid234" class="level skim">
