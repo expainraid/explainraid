@@ -81,3 +81,4 @@ div.aside { margin-top: 16px; }
 .cell.selectable { cursor: pointer; }
 .cell.selectable:hover rect { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 2; }
 .cell.sel rect { stroke: var(--ink); stroke-width: 3; stroke-dasharray: 5 3; }
+ol.calc { margin: 6px 0; padding-left: 22px; } ol.calc li { margin: 4px 0; }

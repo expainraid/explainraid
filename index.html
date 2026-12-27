@@ -82,7 +82,14 @@
     <p>For that whole window the array is degraded with <b>zero redundancy</b>, and two things can end it:</p>
     <ul class="facts">
       <li><b>A second disk failure.</b> Failures are correlated: disks from the same batch, of the same age, in the same enclosure, now all hammered at full sequential load by the rebuild.</li>
-      <li><b>An unrecoverable read error (URE).</b> A sector that can't be read on a surviving disk has no parity left to repair it. Rebuilding 4 × 16 TB means reading 3 × 16 TB = 3.84·10¹⁴ bits. At a spec-sheet rate of 1 URE per 10¹⁴ bits, <code>P(clean rebuild) ≈ e<sup>−3.84</sup> ≈ 2%</code>; at 1 per 10¹⁵ (enterprise drives) it is ≈ 68%.</li>
+      <li><b>An unrecoverable read error (URE).</b> A sector that can't be read on a surviving disk has no parity left to repair it. How likely is that during a rebuild?
+        <ol class="calc">
+          <li><b>Bits read.</b> Rebuilding one disk of a 4 × 16 TB array reads the 3 survivors in full: <code>3 × 16 TB = 48 TB = 48·10¹² × 8 bits = 3.84·10¹⁴ bits</code>.</li>
+          <li><b>Expected errors.</b> A consumer drive spec says "at most 1 URE per 10¹⁴ bits read", which is one error per 12.5 TB. Treating each bit as an independent trial with error probability <code>p = 10⁻¹⁴</code>, the expected number of errors is <code>λ = bits × p = 3.84·10¹⁴ × 10⁻¹⁴ = 3.84</code>. On average, this rebuild hits almost four bad sectors.</li>
+          <li><b>Chance of zero errors.</b> Rare independent events follow a Poisson distribution, so <code>P(no error) = (1 − p)<sup>bits</sup> ≈ e<sup>−λ</sup> = e<sup>−3.84</sup> ≈ 0.021</code>. That is a <b>~2%</b> chance of a clean rebuild.</li>
+          <li><b>Enterprise drives</b> are specified at 1 per 10¹⁵ bits, 10× better: <code>λ = 0.384</code>, <code>e<sup>−0.384</sup> ≈ 0.68</code>, so a <b>~68%</b> chance of a clean rebuild, or roughly 1 in 3 rebuilds hitting at least one URE.</li>
+        </ol>
+        Rule of thumb: if the bits read are comparable to <code>1/p</code>, a clean rebuild is unlikely.</li>
     </ul>
     <p>Spec-sheet URE rates are worst-case upper bounds, and real drives usually do better. Linux md also fails just the affected stripe and records it in a bad-block log, rather than aborting the whole rebuild. But the trend is real: disk capacity has grown far faster than disk speed or error rates have improved. That is why large arrays use <b>RAID 6</b> (or RAID-Z2/Z3), and why scrubbing finds latent bad sectors <i>before</i> a rebuild needs them. Chapter 5 covers this in depth.</p>
   </div>
