@@ -17,9 +17,10 @@ export function arrayView(el, level, n) {
     readBtn = bar.append("button").text("Read a block").on("click", mirrorRead);
   }
   const ioDemo = el.hasAttribute("data-io-demo");
+  let ioWriteBtn, ioReadBtn;
   if (ioDemo) {
-    bar.append("button").text("Write a block").on("click", parityWrite);
-    bar.append("button").text("Read a block").on("click", parityRead);
+    ioWriteBtn = bar.append("button").text("Write a block").on("click", parityWrite);
+    ioReadBtn = bar.append("button").text("Read a block").on("click", parityRead);
   }
   let rebuildBtn;
   if (el.hasAttribute("data-rebuild-demo")) rebuildBtn = bar.append("button").text("Replace & rebuild").on("click", rebuildDisk);
@@ -54,7 +55,12 @@ export function arrayView(el, level, n) {
   const cellG = svg.selectAll(".cell").data(cells).join("g").attr("class", "cell")
     .attr("transform", k => `translate(${x(k.d)},${y(k.s)})`);
   cellG.append("rect").attr("width", CW).attr("height", CH);
-  if (ioDemo) cellG.filter(k => k.c.type === "D").classed("selectable", true).on("click", (_, k) => selectBlock(k));
+  if (ioDemo) {
+    cellG.filter(k => k.c.type === "D").classed("selectable", true).on("click", (_, k) => selectBlock(k));
+    cellG.filter(k => k.c.type === "P").on("click", () => {
+      if (!rebuild) explain.text("Parity blocks are computed automatically. Click a blue data block to select it, or a disk header to fail the disk.");
+    });
+  }
   cellG.append("text").attr("class", "lbl").attr("x", CW / 2).attr("y", 15);
   cellG.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 29);
 
@@ -102,6 +108,8 @@ export function arrayView(el, level, n) {
     else status.attr("class", "status warn").text(`${f} failed · degraded, all data readable`);
     reset.attr("disabled", f && !rebuild ? null : true);
     rebuildBtn?.attr("disabled", f === 1 && !rebuild ? null : true);
+    ioWriteBtn?.attr("disabled", rebuild ? true : null);
+    ioReadBtn?.attr("disabled", rebuild ? true : null);
 
     if (!keepExplain) explain.text(explainFor(level, f, lost, n));
     if (ioDemo) renderParityExample();
@@ -120,14 +128,17 @@ export function arrayView(el, level, n) {
 
   // --- RAID 1 write/read demo ---
   function flash(sel, color) {
-    sel.select("rect").interrupt("flash").attr("stroke", color).attr("stroke-width", 4)
-      .transition("flash").duration(900).attr("stroke-width", 0);
+    sel.select("rect").interrupt("flash")
+      .style("stroke", color).style("stroke-width", "4px").style("stroke-dasharray", "none")
+      .transition("flash").duration(900).style("stroke-width", "0px")
+      .on("end", function () { d3.select(this).style("stroke", null).style("stroke-width", null).style("stroke-dasharray", null); });
   }
   let wPtr = 0;
   // Replace the failed disk with a blank one and rebuild it stripe by stripe from parity.
   async function rebuildDisk() {
     const d = [...failed][0];
     failed.delete(d);
+    if (selected?.d === d) { selected = null; cellG.classed("sel", false); }
     rebuild = { d, done: 0 };
     let reads = 0, writes = 0;
     if (ioDemo) { ioCount[d] = 0; bumpIO([]); }   // a fresh replacement disk has done no I/O
@@ -220,7 +231,7 @@ export function arrayView(el, level, n) {
     if (!recoverable()) return explain.text("Array failed: more failures than parity can cover. Writes are refused.");
     const { st, row, d } = pickBlock(), p = parityDisk(row), old = row[d].value;
     let v = rnd(); while (v === old) v = rnd();   // a write that changes nothing would be confusing
-    const others = d3.range(n).filter(i => i !== d && i !== p);
+    const others = d3.range(n).filter(i => i !== d && i !== p).sort((a, b) => row[a].idx - row[b].idx);
     let reads, writes, how;
     if (failed.has(d)) {
       // Target disk is gone: P' = XOR of the other data blocks and the new value.
@@ -236,7 +247,7 @@ export function arrayView(el, level, n) {
     } else {
       reads = [d, p]; writes = [d, p];
       const D = `D${row[d].idx}`, P = `P${row[p].idx}`, newP = row[p].value ^ old ^ v;
-      const rowD = d3.range(n).filter(i => row[i].type === "D");
+      const rowD = d3.range(n).filter(i => row[i].type === "D").sort((a, b) => row[a].idx - row[b].idx);
       how = `read-modify-write: read old ${D} (disk ${d}) and old ${P} (disk ${p}); new ${D} comes from the host.\n` +
         `${P}′ = ${P}_old ⊕ ${D}_old ⊕ ${D}_new = ${hex(row[p].value)} ⊕ ${hex(old)} ⊕ ${hex(v)} = ${hex(newP)}\n` +
         `check, XOR of the whole row: ${rowD.map(i => hex(i === d ? v : row[i].value)).join(" ⊕ ")} = ${hex(newP)} ✓`;
