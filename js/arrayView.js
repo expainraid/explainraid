@@ -16,6 +16,8 @@ export function arrayView(el, level, n) {
     writeBtn = bar.append("button").text("Write a block").on("click", mirrorWrite);
     readBtn = bar.append("button").text("Read a block").on("click", mirrorRead);
   }
+  let rebuildBtn;
+  if (el.hasAttribute("data-rebuild-demo")) rebuildBtn = bar.append("button").text("Replace & rebuild").on("click", rebuildDisk);
   const status = bar.append("span").attr("class", "status");
 
   const W = LEFT + n * CW + (n - 1) * GAP, H = TOP + stripes * (CH + VGAP) + 10;
@@ -29,6 +31,7 @@ export function arrayView(el, level, n) {
   const disks = svg.selectAll(".disk").data(d3.range(n)).join("g").attr("class", "disk")
     .attr("transform", d => `translate(${x(d)},0)`)
     .on("click", (_, d) => {
+      if (rebuild) return;
       if (failed.has(d)) { failed.delete(d); render(); resync(d); } else { failed.add(d); render(); }
     });
   disks.append("rect").attr("class", "disk-body").attr("x", -5).attr("y", 0)
@@ -53,16 +56,28 @@ export function arrayView(el, level, n) {
   // RAID 1: blocks a failed disk missed while it was out ("s,d" keys), like md's write-intent bitmap.
   const stale = new Set();
 
-  function render() {
+  // Full rebuild of a replaced disk: { d, done } while running (done = stripes already rebuilt).
+  let rebuild = null;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function render(keepExplain) {
     const rec = grid.map(row => recoverStripe(level, row, failed));
     const lost = rec.some(r => r.some(v => v === null));
     disks.classed("failed", d => failed.has(d));
     crosses.attr("opacity", d => (failed.has(d) ? 1 : 0));
 
+    disks.classed("rebuilding", d => rebuild?.d === d);
     cellG.each(function (k) {
       const g = d3.select(this), onFailed = failed.has(k.d), v = rec[k.s][k.d];
+      const empty = rebuild?.d === k.d && k.s >= rebuild.done;
+      g.classed("empty", empty);
+      if (empty) {
+        g.select("rect").interrupt("fill").attr("fill", "#ebe9e2");
+        g.select(".lbl").text("—"); g.select(".sub").text("empty");
+        return;
+      }
       g.classed("lost", onFailed && v === null);
-      g.select("rect").transition().duration(300)
+      g.select("rect").interrupt("fill")
         .attr("fill", isStale(k) ? "#a9a69c" : onFailed && v !== null ? "var(--rec)" : COLORS[k.c.type]);
       const name = k.c.type === "D" || k.c.type === "M" ? `D${k.c.idx}` : `${k.c.type}${k.c.idx}`;
       g.select(".lbl").text(k.c.type === "M" ? `D${k.c.idx}′` : name);
@@ -70,12 +85,14 @@ export function arrayView(el, level, n) {
     });
 
     const f = failed.size;
-    if (f === 0) status.attr("class", "status ok").text("optimal");
+    if (rebuild) status.attr("class", "status warn").text(`rebuilding disk ${rebuild.d} · ${rebuild.done}/${stripes} stripes`);
+    else if (f === 0) status.attr("class", "status ok").text("optimal");
     else if (lost) status.attr("class", "status bad").text(`${f} failed · DATA LOST`);
     else status.attr("class", "status warn").text(`${f} failed · degraded, all data readable`);
-    reset.attr("disabled", f ? null : true);
+    reset.attr("disabled", f && !rebuild ? null : true);
+    rebuildBtn?.attr("disabled", f === 1 && !rebuild ? null : true);
 
-    explain.text(explainFor(level, f, lost, n));
+    if (!keepExplain) explain.text(explainFor(level, f, lost, n));
   }
 
   function explainFor(level, f, lost, n) {
@@ -90,10 +107,42 @@ export function arrayView(el, level, n) {
 
   // --- RAID 1 write/read demo ---
   function flash(sel, color) {
-    sel.select("rect").interrupt().attr("stroke", color).attr("stroke-width", 4)
-      .transition().duration(900).attr("stroke-width", 0);
+    sel.select("rect").interrupt("flash").attr("stroke", color).attr("stroke-width", 4)
+      .transition("flash").duration(900).attr("stroke-width", 0);
   }
   let wPtr = 0;
+  // Replace the failed disk with a blank one and rebuild it stripe by stripe from parity.
+  async function rebuildDisk() {
+    const d = [...failed][0];
+    failed.delete(d);
+    rebuild = { d, done: 0 };
+    let reads = 0, writes = 0;
+    render(true);
+    explain.text(`Disk ${d} replaced by a blank disk. Rebuilding every stripe, data and parity alike.`);
+    await sleep(900);
+    for (let st = 0; st < stripes; st++) {
+      const row = grid[st], others = d3.range(n).filter(i => i !== d);
+      const srcs = cellG.filter(k => k.s === st && k.d !== d);
+      srcs.classed("hl", true);
+      reads += others.length;
+      const target = row[d], name = target.type === "P" ? `P${target.idx}` : `D${target.idx}`;
+      explain.text(`stripe s${st}: read ${others.length} surviving blocks\n` +
+        `${name} = ${others.map(i => hex(row[i].value)).join(" ⊕ ")} = ${hex(target.value)}`);
+      status.text(`rebuilding disk ${d} · ${st}/${stripes} stripes · I/Os ${reads + writes}`);
+      await sleep(1100);
+      srcs.classed("hl", false);
+      rebuild.done = st + 1; writes++;
+      render(true);
+      flash(cellG.filter(k => k.s === st && k.d === d), "var(--rec)");
+      status.text(`rebuilding disk ${d} · ${st + 1}/${stripes} stripes · I/Os ${reads + writes}`);
+      await sleep(600);
+    }
+    rebuild = null;
+    render(true);
+    explain.text(`Rebuild done: ${reads} reads + ${writes} writes. Every surviving disk was read end to end,\n` +
+      `however little data the array holds. A second failure during this window loses data.`);
+  }
+
   function isStale(k) { return stale.has(`${k.s},${k.d}`); }
 
   // Re-adding a RAID 1 disk: copy only the blocks it missed from a surviving mirror.

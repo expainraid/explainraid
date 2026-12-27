@@ -72,3 +72,5 @@ th { font-family: var(--sans); font-size: 12px; text-transform: uppercase; lette
 td.na { color: var(--muted); }
 footer { text-align: center; font: 12px var(--mono); color: var(--muted); padding: 24px; }
 @media (max-width: 600px) { h1 { font-size: 30px; } .top nav a { margin-left: 8px; } }
+.disk.rebuilding .disk-body { stroke: var(--data); stroke-width: 2; stroke-dasharray: 6 3; }
+.cell.empty text { fill: var(--muted); }
