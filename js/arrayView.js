@@ -1,3 +1,4 @@
+import { gfMul, gfPow2 } from "./gf.js";
 import { buildLayout, recoverStripe, LEVELS, hex, rnd } from "./layouts.js";
 
 const COLORS = { D: "var(--data)", P: "var(--parity)", Q: "var(--q)", M: "var(--mirror)" };
@@ -130,7 +131,7 @@ export function arrayView(el, level, n) {
     ioReadBtn?.attr("disabled", rebuild ? true : null);
 
     if (!keepExplain) explain.text(explainFor(level, f, lost, n));
-    if (ioDemo) renderParityExample();
+    renderParityExample();
   }
 
   function explainFor(level, f, lost, n) {
@@ -213,10 +214,21 @@ export function arrayView(el, level, n) {
     explain.text(`Logical write D${grid[s][0].idx} ← ${hex(v)}: ${targets.size()} physical write(s), issued in parallel.` +
       (failed.size ? `\nDisk ${[...failed].join(", ")} missed it: its copy is now stale (grey) until resync.` : ""));
   }
-  // Live worked example: each stripe's parity from the blocks in its own row.
+  // Live worked example: each stripe's parity (or Q syndrome) from the blocks in its own row.
   function renderParityExample() {
     const box = d3.select(`#${level}-parity`);
     if (box.empty()) return;
+    if (level === "raid6") {
+      const lines = grid.map(row => {
+        const p = parityDisk(row), q = row.findIndex(c => c.type === "Q");
+        const byK = d3.range(n).filter(d => row[d].type === "D").sort((a, b) => row[a].k - row[b].k);
+        const sym = byK.map(d => `${gfPow2(row[d].k)}·D${row[d].idx}`).join(" ⊕ ");
+        const terms = byK.map(d => hex(gfMul(gfPow2(row[d].k), row[d].value))).join(" ⊕ ");
+        return `Q${row[q].idx} = ${sym} = ${terms} = ${hex(row[q].value)}   (Q on disk ${q}, P on disk ${p})`;
+      });
+      box.text(lines.join("\n"));
+      return;
+    }
     const lines = grid.map(row => {
       const p = parityDisk(row), ds = d3.range(n).filter(d => row[d].type === "D");
       const byIdx = ds.slice().sort((a, b) => row[a].idx - row[b].idx);   // XOR is commutative; list in block order
