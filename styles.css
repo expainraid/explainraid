@@ -76,7 +76,8 @@ footer { text-align: center; font: 12px var(--mono); color: var(--muted); paddin
 .cell.empty text { fill: var(--muted); }
 .viz-caption { font-size: 14px; color: #3b3d40; margin: 16px 0 -6px; }
 .aside p { margin: 6px 0; }
-.parity-live { font-family: var(--mono); font-size: 13px; white-space: pre-wrap; background: #ecebe5; padding: 6px 10px; border-radius: 4px; }
+.parity-live { font-family: var(--mono); font-size: 13px; white-space: pre; overflow-x: auto; background: #ecebe5; padding: 8px 10px; border-radius: 4px; -webkit-overflow-scrolling: touch; }
+@media (max-width: 600px) { .parity-live { font-size: 12px; } }
 div.aside { margin-top: 16px; }
 .cell.selectable { cursor: pointer; }
 .cell.selectable:hover rect { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 3 2; }
