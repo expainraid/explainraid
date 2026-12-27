@@ -104,6 +104,11 @@
     <p class="parity-live" id="raid6-parity"></p>
     <p>On a <b>small write</b> to block <code>D<sub>k</sub></code>, the other data blocks are still not read. Both syndromes update from their old values and the delta <code>Δ = D<sub>old</sub> ⊕ D<sub>new</sub></code>: <code>P′ = P ⊕ Δ</code> and <code>Q′ = Q ⊕ g<sup>k</sup>·Δ</code>. That takes 3 reads (D, P, Q) + 3 writes = <b>6 I/Os</b>.</p>
   </div>
+
+  <div class="aside">
+    <p><b>Clean rebuild probability.</b> With <b>1 failed disk</b>, RAID 6 still has a spare syndrome, so an isolated URE on a surviving disk is repaired on the fly instead of losing data. A stripe only fails if <b>two</b> surviving disks hit a URE in the exact same stripe. On a 5 × 16 TB array (4 KB sectors, even at the consumer spec of 1 URE per 10¹⁴ bits), the expected number of such colliding stripes across the whole rebuild is only <code>~2.5·10⁻⁹</code> — effectively a <b>~100%</b> chance of a clean rebuild.</p>
+    <p>With <b>2 failed disks</b>, redundancy is down to zero, just like degraded RAID 5: reading the 3 surviving 16 TB disks (<code>3.84·10¹⁴ bits</code>) drops you back to the same RAID 5 odds (<b>~2%</b> at 10⁻¹⁴, <b>~68%</b> at 10⁻¹⁵). Replacing the first failed disk promptly still matters.</p>
+  </div>
 </section>
 
 <section id="compare" class="level">
