@@ -1,4 +1,4 @@
-import { gfMul, gfPow2 } from "./gf.js";
+import { gfMul, gfPow2, qSyndrome } from "./gf.js";
 import { buildLayout, recoverStripe, LEVELS, hex, rnd } from "./layouts.js";
 
 const COLORS = { D: "var(--data)", P: "var(--parity)", Q: "var(--q)", M: "var(--mirror)" };
@@ -76,8 +76,9 @@ export function arrayView(el, level, n) {
   cellG.append("rect").attr("width", CW).attr("height", CH);
   if (ioDemo) {
     cellG.filter(k => k.c.type === "D").classed("selectable", true).on("click", (_, k) => selectBlock(k));
-    cellG.filter(k => k.c.type === "P").on("click", () => {
-      if (!rebuild) explain.text("Parity blocks are computed automatically. Click a blue data block to select it, or a disk header to fail the disk.");
+    cellG.filter(k => k.c.type === "P" || k.c.type === "Q").on("click", () => {
+      if (!rebuild) explain.text((level === "raid6" ? "Parity and Q" : "Parity") +
+        " blocks are computed automatically. Click a blue data block to select it, or a disk header to fail the disk.");
     });
   }
   cellG.append("text").attr("class", "lbl").attr("x", CW / 2).attr("y", 15);
@@ -92,7 +93,7 @@ export function arrayView(el, level, n) {
   // RAID 1: blocks a failed disk missed while it was out ("s,d" keys), like md's write-intent bitmap.
   const stale = new Set();
 
-  // Full rebuild of a replaced disk: { d, done } while running (done = stripes already rebuilt).
+  // Full rebuild of replaced disk(s): { ds, done } while running (done = stripes already rebuilt).
   let rebuild = null;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -102,10 +103,10 @@ export function arrayView(el, level, n) {
     disks.classed("failed", d => failed.has(d));
     crosses.attr("opacity", d => (failed.has(d) ? 1 : 0));
 
-    disks.classed("rebuilding", d => rebuild?.d === d);
+    disks.classed("rebuilding", d => rebuild?.ds.includes(d));
     cellG.each(function (k) {
       const g = d3.select(this), onFailed = failed.has(k.d), v = rec[k.s][k.d];
-      const empty = rebuild?.d === k.d && k.s >= rebuild.done;
+      const empty = rebuild?.ds.includes(k.d) && k.s >= rebuild.done;
       g.classed("empty", empty);
       if (empty) {
         g.select("rect").interrupt("fill").attr("fill", "#ebe9e2");
@@ -121,12 +122,12 @@ export function arrayView(el, level, n) {
     });
 
     const f = failed.size;
-    if (rebuild) status.attr("class", "status warn").text(`rebuilding disk ${rebuild.d} · ${rebuild.done}/${stripes} stripes`);
+    if (rebuild) status.attr("class", "status warn").text(`rebuilding disk ${rebuild.ds.join(" & ")} · ${rebuild.done}/${stripes} stripes`);
     else if (f === 0) status.attr("class", "status ok").text("optimal");
     else if (lost) status.attr("class", "status bad").text(`${f} failed · DATA LOST`);
     else status.attr("class", "status warn").text(`${f} failed · degraded, all data readable`);
     reset.attr("disabled", f && !rebuild ? null : true);
-    rebuildBtn?.attr("disabled", f === 1 && !rebuild ? null : true);
+    rebuildBtn?.attr("disabled", f >= 1 && f <= lv.tolerance && !rebuild ? null : true);
     ioWriteBtn?.attr("disabled", rebuild ? true : null);
     ioReadBtn?.attr("disabled", rebuild ? true : null);
 
@@ -153,40 +154,59 @@ export function arrayView(el, level, n) {
       .on("end", function () { d3.select(this).style("stroke", null).style("stroke-width", null).style("stroke-dasharray", null); });
   }
   let wPtr = 0;
-  // Replace the failed disk with a blank one and rebuild it stripe by stripe from parity.
+  // Replace failed disk(s) with blank one(s) and rebuild stripe by stripe from parity.
   async function rebuildDisk() {
-    const d = [...failed][0];
-    failed.delete(d);
-    if (selected?.d === d) { selected = null; cellG.classed("sel", false); }
-    rebuild = { d, done: 0 };
+    const ds = [...failed].sort((a, b) => a - b);
+    ds.forEach(d => failed.delete(d));
+    if (selected && ds.includes(selected.d)) { selected = null; cellG.classed("sel", false); }
+    rebuild = { ds, done: 0 };
     let reads = 0, writes = 0;
-    if (ioDemo) { ioCount[d] = 0; bumpIO([]); }   // a fresh replacement disk has done no I/O
+    if (ioDemo) { ds.forEach(d => (ioCount[d] = 0)); bumpIO([]); }   // fresh replacement disk(s) have done no I/O
     render(true);
-    explain.text(`Disk ${d} replaced by a blank disk. Rebuilding every stripe, data and parity alike.`);
+    explain.text(`Disk ${ds.join(" & ")} replaced by ${ds.length > 1 ? "blank disks" : "a blank disk"}. Rebuilding every stripe, data and parity alike.`);
     await sleep(900);
     for (let st = 0; st < stripes; st++) {
-      const row = grid[st], others = d3.range(n).filter(i => i !== d);
-      const srcs = cellG.filter(k => k.s === st && k.d !== d);
+      const row = grid[st];
+      const others = (level === "raid6" && ds.length === 1)
+        ? (row[ds[0]].type === "Q"
+          ? d3.range(n).filter(i => row[i].type === "D")
+          : d3.range(n).filter(i => i !== ds[0] && row[i].type !== "Q"))
+        : d3.range(n).filter(i => !ds.includes(i));
+      const srcs = cellG.filter(k => k.s === st && others.includes(k.d));
       srcs.classed("hl", true);
       reads += others.length;
       if (ioDemo) bumpIO(others);
-      const target = row[d], name = target.type === "P" ? `P${target.idx}` : `D${target.idx}`;
-      explain.text(`stripe s${st}: read ${others.length} surviving blocks\n` +
-        `${name} = ${others.map(i => hex(row[i].value)).join(" ⊕ ")} = ${hex(target.value)}`);
-      status.text(`rebuilding disk ${d} · ${st}/${stripes} stripes · I/Os ${reads + writes}`);
+      const blkName = c => (c.type === "D" ? `D${c.idx}` : `${c.type}${c.idx}`);
+      let detail;
+      if (level === "raid6" && ds.length === 2) {
+        const names = ds.map(d => `${blkName(row[d])} = ${hex(row[d].value)}`).join(", ");
+        detail = `solve P & Q equations → ${names}`;
+      } else if (level === "raid6" && row[ds[0]].type === "Q") {
+        const target = row[ds[0]];
+        const byK = others.slice().sort((a, b) => row[a].k - row[b].k);
+        detail = `Q${target.idx} = ${byK.map(i => `${gfPow2(row[i].k)}·${hex(row[i].value)}`).join(" ⊕ ")} = ${hex(target.value)}`;
+      } else {
+        const target = row[ds[0]];
+        detail = `${blkName(target)} = ${others.map(i => hex(row[i].value)).join(" ⊕ ")} = ${hex(target.value)}`;
+      }
+      explain.text(`stripe s${st}: read ${others.length} surviving blocks\n${detail}`);
+      status.text(`rebuilding disk ${ds.join(" & ")} · ${st}/${stripes} stripes · I/Os ${reads + writes}`);
       await sleep(1100);
       srcs.classed("hl", false);
-      rebuild.done = st + 1; writes++;
-      if (ioDemo) bumpIO([d]);
+      rebuild.done = st + 1; writes += ds.length;
+      if (ioDemo) bumpIO(ds);
       render(true);
-      flash(cellG.filter(k => k.s === st && k.d === d), "var(--rec)");
-      status.text(`rebuilding disk ${d} · ${st + 1}/${stripes} stripes · I/Os ${reads + writes}`);
+      flash(cellG.filter(k => k.s === st && ds.includes(k.d)), "var(--rec)");
+      status.text(`rebuilding disk ${ds.join(" & ")} · ${st + 1}/${stripes} stripes · I/Os ${reads + writes}`);
       await sleep(600);
     }
     rebuild = null;
     render(true);
+    const risk = level === "raid6" && ds.length === 1
+      ? "RAID 6 still tolerated one more failure during this rebuild window."
+      : "Another failure during this window loses data.";
     explain.text(`Rebuild done: ${reads} reads + ${writes} writes. Every surviving disk was read end to end,\n` +
-      `however little data the array holds. A second failure during this window loses data.`);
+      `however little data the array holds. ${risk}`);
   }
 
   function isStale(k) { return stale.has(`${k.s},${k.d}`); }
@@ -239,8 +259,9 @@ export function arrayView(el, level, n) {
     box.text(lines.join("\n"));
   }
 
-  // --- Single-parity (RAID 4/5) read & write demo ---
+  // --- Parity (RAID 4/5/6) read & write demo ---
   const parityDisk = row => row.findIndex(c => c.type === "P");
+  const qDisk = row => row.findIndex(c => c.type === "Q");
   // The user picks the target block by clicking it: { s, d } or null.
   let selected = null;
   const pickBlock = () => selected && { st: selected.s, row: grid[selected.s], d: selected.d };
@@ -248,42 +269,85 @@ export function arrayView(el, level, n) {
     if (rebuild) return;
     selected = { s: k.s, d: k.d };
     cellG.classed("sel", c => c.s === k.s && c.d === k.d);
-    const row = grid[k.s], p = parityDisk(row);
+    const row = grid[k.s], p = parityDisk(row), q = qDisk(row);
+    const parInfo = q >= 0
+      ? `Its syndromes are P${row[p].idx} = ${hex(row[p].value)} (disk ${p}) and Q${row[q].idx} = ${hex(row[q].value)} (disk ${q}).`
+      : `Its parity is P${row[p].idx} = ${hex(row[p].value)} on disk ${p}.`;
     explain.text(`Selected D${k.c.idx} (disk ${k.d}, stripe s${k.s}). Current value: ${hex(k.c.value)}` +
       (failed.has(k.d) ? " (disk failed: value is reconstructed from parity)" : "") +
-      `\nIts parity is P${row[p].idx} = ${hex(row[p].value)} on disk ${p}. Now press Write or Read.`);
+      `\n${parInfo} Now press Write or Read.`);
   }
-  const recoverable = () => failed.size <= 1;
+  const recoverable = () => failed.size <= lv.tolerance;
 
   function parityWrite() {
     if (rebuild) return;
     if (!selected) return explain.text("Click a data block (blue) to select it first.");
     if (!recoverable()) return explain.text("Array failed: more failures than parity can cover. Writes are refused.");
-    const { st, row, d } = pickBlock(), p = parityDisk(row), old = row[d].value;
+    const { st, row, d } = pickBlock(), p = parityDisk(row), q = qDisk(row), old = row[d].value;
     let v = rnd(); while (v === old) v = rnd();   // a write that changes nothing would be confusing
-    const others = d3.range(n).filter(i => i !== d && i !== p).sort((a, b) => row[a].idx - row[b].idx);
     let reads, writes, how;
-    if (failed.has(d)) {
-      // Target disk is gone: P' = XOR of the other data blocks and the new value.
-      reads = others; writes = [p];
-      how = `disk ${d} is failed, so the block is not written. Its new value lives only in parity:\n` +
-        `read the other data blocks of the row, then P${row[p].idx}′ = ` +
-        `${[...others.map(i => `D${row[i].idx}`), `D${row[d].idx}_new`].join(" ⊕ ")} = ` +
-        `${[...others.map(i => hex(row[i].value)), hex(v)].join(" ⊕ ")} = ` +
-        `${hex(others.reduce((a, i) => a ^ row[i].value, v))}`;
-    } else if (failed.has(p)) {
-      reads = []; writes = [d];
-      how = `parity disk ${p} is failed, so only the data is written. This stripe now has no redundancy.`;
+
+    if (level === "raid6") {
+      const D = `D${row[d].idx}`, P = `P${row[p].idx}`, Q = `Q${row[q].idx}`;
+      const delta = old ^ v, w = gfPow2(row[d].k), qDelta = gfMul(w, delta);
+      const newP = row[p].value ^ delta, newQ = row[q].value ^ qDelta;
+      const pAlive = !failed.has(p), qAlive = !failed.has(q);
+      const dataDisks = d3.range(n).filter(i => row[i].type === "D").sort((a, b) => row[a].k - row[b].k);
+      const otherData = dataDisks.filter(i => i !== d);
+
+      if (!failed.has(d)) {
+        if (!pAlive && !qAlive) {
+          reads = []; writes = [d];
+          how = `both parity disks (${p} and ${q}) are failed, so only ${D} is written. This stripe now has no redundancy.`;
+        } else {
+          reads = [d, ...(pAlive ? [p] : []), ...(qAlive ? [q] : [])];
+          writes = [d, ...(pAlive ? [p] : []), ...(qAlive ? [q] : [])];
+          const pLine = pAlive ? `${P}′ = ${hex(row[p].value)} ⊕ ${hex(delta)} = ${hex(newP)}` : `${P} failed`;
+          const qLine = qAlive ? `${Q}′ = ${hex(row[q].value)} ⊕ ${w}·${hex(delta)} = ${hex(newQ)}` : `${Q} failed`;
+          how = `read-modify-write: Δ = ${D}_old ⊕ ${D}_new = ${hex(old)} ⊕ ${hex(v)} = ${hex(delta)}\n` +
+            `${pLine},  ${qLine}`;
+        }
+      } else {
+        const anotherDataFailed = otherData.some(i => failed.has(i));
+        if (anotherDataFailed) {
+          reads = d3.range(n).filter(i => !failed.has(i));
+          writes = [p, q];
+          how = `disk ${d} and another data disk are failed: read all ${reads.length} surviving blocks to recover ${D}_old, then update ${P}′ = ${hex(newP)} and ${Q}′ = ${hex(newQ)}.`;
+        } else {
+          reads = otherData;
+          writes = [...(pAlive ? [p] : []), ...(qAlive ? [q] : [])];
+          const updated = [...(pAlive ? [`${P}′ = ${hex(newP)}`] : []), ...(qAlive ? [`${Q}′ = ${hex(newQ)}`] : [])].join(" and ");
+          how = `disk ${d} is failed, so ${D} is not written: read the other data blocks of the row and update ${updated}.`;
+        }
+      }
+      row[d].value = v;
+      row[p].value = dataDisks.reduce((a, i) => a ^ row[i].value, 0);
+      row[q].value = qSyndrome(dataDisks.map(i => row[i].value));
     } else {
-      reads = [d, p]; writes = [d, p];
-      const D = `D${row[d].idx}`, P = `P${row[p].idx}`, newP = row[p].value ^ old ^ v;
-      const rowD = d3.range(n).filter(i => row[i].type === "D").sort((a, b) => row[a].idx - row[b].idx);
-      how = `read-modify-write: read old ${D} (disk ${d}) and old ${P} (disk ${p}); new ${D} comes from the host.\n` +
-        `${P}′ = ${P}_old ⊕ ${D}_old ⊕ ${D}_new = ${hex(row[p].value)} ⊕ ${hex(old)} ⊕ ${hex(v)} = ${hex(newP)}\n` +
-        `check, XOR of the whole row: ${rowD.map(i => hex(i === d ? v : row[i].value)).join(" ⊕ ")} = ${hex(newP)} ✓`;
+      const others = d3.range(n).filter(i => i !== d && i !== p).sort((a, b) => row[a].idx - row[b].idx);
+      if (failed.has(d)) {
+        // Target disk is gone: P' = XOR of the other data blocks and the new value.
+        reads = others; writes = [p];
+        how = `disk ${d} is failed, so the block is not written. Its new value lives only in parity:\n` +
+          `read the other data blocks of the row, then P${row[p].idx}′ = ` +
+          `${[...others.map(i => `D${row[i].idx}`), `D${row[d].idx}_new`].join(" ⊕ ")} = ` +
+          `${[...others.map(i => hex(row[i].value)), hex(v)].join(" ⊕ ")} = ` +
+          `${hex(others.reduce((a, i) => a ^ row[i].value, v))}`;
+      } else if (failed.has(p)) {
+        reads = []; writes = [d];
+        how = `parity disk ${p} is failed, so only the data is written. This stripe now has no redundancy.`;
+      } else {
+        reads = [d, p]; writes = [d, p];
+        const D = `D${row[d].idx}`, P = `P${row[p].idx}`, newP = row[p].value ^ old ^ v;
+        const rowD = d3.range(n).filter(i => row[i].type === "D").sort((a, b) => row[a].idx - row[b].idx);
+        how = `read-modify-write: read old ${D} (disk ${d}) and old ${P} (disk ${p}); new ${D} comes from the host.\n` +
+          `${P}′ = ${P}_old ⊕ ${D}_old ⊕ ${D}_new = ${hex(row[p].value)} ⊕ ${hex(old)} ⊕ ${hex(v)} = ${hex(newP)}\n` +
+          `check, XOR of the whole row: ${rowD.map(i => hex(i === d ? v : row[i].value)).join(" ⊕ ")} = ${hex(newP)} ✓`;
+      }
+      row[d].value = v;
+      row[p].value = row.filter(c => c.type === "D").reduce((a, c) => a ^ c.value, 0);
     }
-    row[d].value = v;
-    row[p].value = row.filter(c => c.type === "D").reduce((a, c) => a ^ c.value, 0);
+
     render(true);
     bumpIO([...reads, ...writes]);
     flash(cellG.filter(k => k.s === st && writes.includes(k.d)), "var(--ink)");
@@ -296,13 +360,27 @@ export function arrayView(el, level, n) {
     if (rebuild) return;
     if (!selected) return explain.text("Click a data block (blue) to select it first.");
     if (!recoverable()) return explain.text("Array failed: the block may be unrecoverable.");
-    const { st, row, d } = pickBlock();
-    const reads = failed.has(d) ? d3.range(n).filter(i => i !== d) : [d];
+    const { st, row, d } = pickBlock(), p = parityDisk(row), q = qDisk(row);
+    let reads, msg;
+    if (!failed.has(d)) {
+      reads = [d];
+      msg = `Read D${row[d].idx} from disk ${d}: 1 I/O. Parity is not touched, and reads on different data disks run in parallel.`;
+    } else if (level === "raid6") {
+      if (failed.size === 1 || failed.has(q)) {
+        reads = d3.range(n).filter(i => i !== d && i !== q);
+        msg = `Read D${row[d].idx}: disk ${d} is failed, so read ${reads.length} surviving blocks (using P, not Q) and XOR them = ${hex(row[d].value)}.\nOne degraded read costs ${reads.length} I/Os.`;
+      } else {
+        reads = d3.range(n).filter(i => !failed.has(i));
+        const via = failed.has(p) ? "using Q (P is failed)" : "solving P and Q together";
+        msg = `Read D${row[d].idx}: ${failed.size} disks failed, so read all ${reads.length} surviving blocks (${via}) = ${hex(row[d].value)}.\nOne degraded read costs ${reads.length} I/Os.`;
+      }
+    } else {
+      reads = d3.range(n).filter(i => i !== d);
+      msg = `Read D${row[d].idx}: disk ${d} is failed, so read all ${reads.length} other blocks of stripe s${st} and XOR them = ${hex(row[d].value)}.\nOne degraded read costs ${reads.length} I/Os.`;
+    }
     bumpIO(reads);
     flash(cellG.filter(k => k.s === st && reads.includes(k.d)), "var(--rec)");
-    explain.text(failed.has(d)
-      ? `Read D${row[d].idx}: disk ${d} is failed, so read all ${reads.length} other blocks of stripe s${st} and XOR them = ${hex(row[d].value)}.\nOne degraded read costs ${reads.length} I/Os.`
-      : `Read D${row[d].idx} from disk ${d}: 1 I/O. Parity is not touched, and reads on different data disks run in parallel.`);
+    explain.text(msg);
   }
 
   function mirrorRead() {

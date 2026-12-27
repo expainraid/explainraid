@@ -95,8 +95,9 @@
 <section id="raid6" class="level">
   <h2><span class="tag">RAID 6</span> Dual parity: P + Q</h2>
   <p>Two failures leave two unknowns, so two independent equations are needed. P is the same XOR. Q is a weighted sum over the Galois field GF(2⁸): <code>Q = g⁰·D₀ ⊕ g¹·D₁ ⊕ … </code> with <code>g = 2</code>. Distinct weights make the two equations independent, so any two lost blocks can be solved for. Capacity is <code>(n − 2) × size</code>. The array tolerates <b>2</b> failures. A small write costs <b>6 I/Os</b> (read D, P, Q; write D, P, Q).</p>
-  <p class="aside">The values below are real GF(2⁸) arithmetic. Fail two disks and the page recovers the lost bytes by solving the P and Q equations.</p>
-  <div class="viz" data-level="raid6" data-n="5"></div>
+  <p class="aside">The values below are real GF(2⁸) arithmetic. Click disk headers to fail up to two disks and the page recovers the lost bytes by solving the P and Q equations.</p>
+  <p class="viz-caption"><b>Click a data block</b> to select it and note its value, then press Write or Read. Click a disk header to fail one or two disks, then press Replace &amp; rebuild to watch a full rebuild. Compare the I/O counters with RAID 5: each small write costs 6 I/Os (D, P, and Q).</p>
+  <div class="viz" data-level="raid6" data-n="5" data-rebuild-demo data-io-demo></div>
   <div class="aside">
     <p><b>Where do Q's inputs come from, and how is it calculated?</b> Just like P, <code>Q<sub>s</sub></code> protects only its own <b>stripe</b> (one row). Its inputs are the same <code>n − 2</code> data blocks in that row, ordered by their position <code>k = 0, 1, …</code> within the stripe (starting right after Q and wrapping around). Both P and Q rotate across all disks from row to row.</p>
     <p>Instead of plain XOR, each byte <code>D<sub>k</sub></code> is first multiplied by a distinct weight <code>g<sup>k</sup></code> (with <code>g = 2</code>, so weights <code>1, 2, 4, …</code>) in GF(2⁸) with polynomial <code>0x11d</code> (Linux md's standard), then XORed. Multiplying by 2 is a 1-bit left shift, XORed with <code>0x1d</code> whenever the high bit overflows, so every weighted term stays one byte:</p>
