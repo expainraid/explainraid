@@ -130,6 +130,7 @@ export function arrayView(el, level, n) {
     failed.delete(d);
     rebuild = { d, done: 0 };
     let reads = 0, writes = 0;
+    if (ioDemo) { ioCount[d] = 0; bumpIO([]); }   // a fresh replacement disk has done no I/O
     render(true);
     explain.text(`Disk ${d} replaced by a blank disk. Rebuilding every stripe, data and parity alike.`);
     await sleep(900);
@@ -138,6 +139,7 @@ export function arrayView(el, level, n) {
       const srcs = cellG.filter(k => k.s === st && k.d !== d);
       srcs.classed("hl", true);
       reads += others.length;
+      if (ioDemo) bumpIO(others);
       const target = row[d], name = target.type === "P" ? `P${target.idx}` : `D${target.idx}`;
       explain.text(`stripe s${st}: read ${others.length} surviving blocks\n` +
         `${name} = ${others.map(i => hex(row[i].value)).join(" ⊕ ")} = ${hex(target.value)}`);
@@ -145,6 +147,7 @@ export function arrayView(el, level, n) {
       await sleep(1100);
       srcs.classed("hl", false);
       rebuild.done = st + 1; writes++;
+      if (ioDemo) bumpIO([d]);
       render(true);
       flash(cellG.filter(k => k.s === st && k.d === d), "var(--rec)");
       status.text(`rebuilding disk ${d} · ${st + 1}/${stripes} stripes · I/Os ${reads + writes}`);
