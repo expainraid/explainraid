@@ -88,7 +88,7 @@ ol.calc { margin: 6px 0; padding-left: 22px; } ol.calc li { margin: 4px 0; }
 .ch-links a:hover { color: var(--ink); text-decoration: underline; }
 .inline-ctl { font-family: var(--mono); font-size: 13px; color: var(--muted); margin-left: auto; }
 button.active { background: var(--ink); color: var(--bg); }
-.dual-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.dual-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .subpanel { background: #fafaf7; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .subhead { display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 13px; margin-bottom: 6px; }
 .group-outer { font: 600 10.5px var(--mono); fill: var(--muted); }

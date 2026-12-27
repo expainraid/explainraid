@@ -56,42 +56,42 @@ function r10vs01View(el) {
     head.append("span").attr("class", "status " + (!alive ? "bad" : degraded ? "warn" : "ok"))
       .text(!alive ? "DATA LOST" : degraded ? "degraded, readable" : "optimal");
 
-    const CW = 56, GAP = 8, G_GAP = 16, CH = 28, VGAP = 5, TOP = 48, LEFT = 8;
+    const CW = 88, GAP = 12, G_GAP = 24, CH = 34, VGAP = 6, TOP = 54, LEFT = 10;
     const x = d => {
       const g = mode === "r10" ? Math.floor(d / 2) : (d < half ? 0 : 1);
       return LEFT + d * (CW + GAP) + g * (G_GAP - GAP);
     };
-    const W = x(n - 1) + CW + 10, H = TOP + stripes * (CH + VGAP) + 12;
-    const svg = panel.append("svg").attr("viewBox", `0 0 ${W} ${H}`);
+    const W = x(n - 1) + CW + 12, H = TOP + stripes * (CH + VGAP) + 14;
+    const svg = panel.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
 
     // Outer operator label
-    svg.append("text").attr("class", "group-outer").attr("x", W / 2).attr("y", 12).attr("text-anchor", "middle")
+    svg.append("text").attr("class", "group-outer").attr("x", W / 2).attr("y", 13).attr("text-anchor", "middle")
       .text(mode === "r10" ? "outer: RAID 0 (stripe across mirrors)" : "outer: RAID 1 (mirror two stripes)");
 
     // Inner group brackets
     const groups = mode === "r10"
-      ? d3.range(half).map(g => ({ label: `R1 #${g}`, d0: 2 * g, d1: 2 * g + 1 }))
-      : [{ label: "R0 #0", d0: 0, d1: half - 1 }, { label: "R0 #1", d0: half, d1: n - 1 }];
+      ? d3.range(half).map(g => ({ label: `RAID 1 #${g}`, d0: 2 * g, d1: 2 * g + 1 }))
+      : [{ label: "RAID 0 #0", d0: 0, d1: half - 1 }, { label: "RAID 0 #1", d0: half, d1: n - 1 }];
     groups.forEach(gr => {
-      const gx0 = x(gr.d0) - 4, gx1 = x(gr.d1) + CW + 4;
+      const gx0 = x(gr.d0) - 5, gx1 = x(gr.d1) + CW + 5;
       const gFailed = mode === "r10"
         ? (failed.has(gr.d0) && failed.has(gr.d1))
         : d3.range(gr.d0, gr.d1 + 1).some(d => failed.has(d));
       svg.append("rect").attr("class", "group-box" + (gFailed ? " bad" : ""))
-        .attr("x", gx0).attr("y", 18).attr("width", gx1 - gx0).attr("height", H - 20).attr("rx", 6);
-      svg.append("text").attr("class", "group-lbl").attr("x", (gx0 + gx1) / 2).attr("y", 30)
+        .attr("x", gx0).attr("y", 20).attr("width", gx1 - gx0).attr("height", H - 22).attr("rx", 6);
+      svg.append("text").attr("class", "group-lbl").attr("x", (gx0 + gx1) / 2).attr("y", 33)
         .attr("text-anchor", "middle").text(gr.label);
     });
 
     // Disks
     const disks = svg.selectAll(".disk").data(d3.range(n)).join("g")
       .attr("class", d => "disk" + (failed.has(d) ? " failed" : ""))
-      .attr("transform", d => `translate(${x(d)},34)`)
+      .attr("transform", d => `translate(${x(d)},39)`)
       .on("click", (_, d) => { failed.has(d) ? failed.delete(d) : failed.add(d); draw(); });
-    disks.append("rect").attr("class", "disk-body").attr("x", -2).attr("y", 0)
-      .attr("width", CW + 4).attr("height", H - 40).attr("rx", 4);
-    disks.append("text").attr("class", "disk-label").attr("x", CW / 2).attr("y", 12)
-      .attr("text-anchor", "middle").style("font-size", "10.5px").text(d => `d${d}`);
+    disks.append("rect").attr("class", "disk-body").attr("x", -3).attr("y", 0)
+      .attr("width", CW + 6).attr("height", H - 45).attr("rx", 5);
+    disks.append("text").attr("class", "disk-label").attr("x", CW / 2).attr("y", 13)
+      .attr("text-anchor", "middle").text(d => `disk ${d}`);
 
     // Cells
     for (let s = 0; s < stripes; s++) {
@@ -105,18 +105,17 @@ function r10vs01View(el) {
           .attr("transform", `translate(${x(d)},${TOP + s * (CH + VGAP)})`).style("pointer-events", "none");
         g.append("rect").attr("width", CW).attr("height", CH)
           .attr("fill", onFailed && canRecover ? "var(--rec)" : isMirror ? "var(--mirror)" : "var(--data)");
-        g.append("text").attr("x", CW / 2).attr("y", 12).style("font-size", "10.5px")
-          .text(isMirror ? `D${idx}′` : `D${idx}`);
-        g.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 23).style("font-size", "8.5px")
+        g.append("text").attr("x", CW / 2).attr("y", 14).text(isMirror ? `D${idx}′` : `D${idx}`);
+        g.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 27)
           .text(!canRecover && onFailed ? "lost" : (onFailed ? "⟲ " : "") + hex(val));
       }
     }
 
     // Failure crosses on top
     const crosses = svg.selectAll(".xm").data(d3.range(n).filter(d => failed.has(d))).join("g")
-      .attr("class", "xm").attr("transform", d => `translate(${x(d)},34)`);
+      .attr("class", "xm").attr("transform", d => `translate(${x(d)},39)`);
     crosses.selectAll("line").data([[2, CW - 2], [CW - 2, 2]]).join("line").attr("class", "xmark")
-      .attr("x1", a => a[0]).attr("y1", 16).attr("x2", a => a[1]).attr("y2", H - 46);
+      .attr("x1", a => a[0]).attr("y1", 18).attr("x2", a => a[1]).attr("y2", H - 52);
 
     return alive;
   }
