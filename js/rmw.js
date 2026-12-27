@@ -10,6 +10,9 @@ export function rmwDemo(el) {
   bar.append("button").text("Reset").on("click", () => init("rmw"));
   bar.append("button").text("Full-stripe write").on("click", () => init("full"));
   const ioOut = bar.append("span").attr("class", "status");
+  const legend = d3.select(el).append("div").attr("class", "legend");
+  legend.selectAll("span").data([["data", "data block"], ["parity", "parity P"]]).join("span")
+    .html(([k, label]) => `<i class="sw ${k}"></i>${label}`);
   const svg = d3.select(el).append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.3 + "px");
   const explain = d3.select(el).append("div").attr("class", "explain");
 

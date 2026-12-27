@@ -1,6 +1,20 @@
 import { buildLayout, recoverStripe, LEVELS, hex, rnd } from "./layouts.js";
 
 const COLORS = { D: "var(--data)", P: "var(--parity)", Q: "var(--q)", M: "var(--mirror)" };
+const LEGEND_ITEMS = {
+  data: "data block",
+  parity: "parity P",
+  q: "syndrome Q",
+  mirror: "mirror copy",
+  rec: "reconstructed",
+};
+const LEVEL_LEGEND = {
+  raid0: ["data"],
+  raid1: ["data", "mirror", "rec"],
+  raid4: ["data", "parity", "rec"],
+  raid5: ["data", "parity", "rec"],
+  raid6: ["data", "parity", "q", "rec"],
+};
 const CW = 96, GAP = 14, CH = 36, VGAP = 6, TOP = 34, LEFT = 46;
 
 export function arrayView(el, level, n) {
@@ -25,6 +39,10 @@ export function arrayView(el, level, n) {
   let rebuildBtn;
   if (el.hasAttribute("data-rebuild-demo")) rebuildBtn = bar.append("button").text("Replace & rebuild").on("click", rebuildDisk);
   const status = bar.append("span").attr("class", "status");
+
+  const legend = d3.select(el).append("div").attr("class", "legend");
+  legend.selectAll("span").data(LEVEL_LEGEND[level] || ["data"]).join("span")
+    .html(k => `<i class="sw ${k}"></i>${LEGEND_ITEMS[k]}`);
 
   const W = LEFT + n * CW + (n - 1) * GAP, H = TOP + stripes * (CH + VGAP) + 10 + (ioDemo ? 20 : 0);
   const svg = d3.select(el).append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.25 + "px");
