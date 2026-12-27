@@ -202,21 +202,28 @@ export function arrayView(el, level, n) {
 
   function parityWrite() {
     if (!recoverable()) return explain.text("Array failed: more failures than parity can cover. Writes are refused.");
-    const { st, row, d } = pickBlock(), p = parityDisk(row), v = rnd(), old = row[d].value;
+    const { st, row, d } = pickBlock(), p = parityDisk(row), old = row[d].value;
+    let v = rnd(); while (v === old) v = rnd();   // a write that changes nothing would be confusing
     const others = d3.range(n).filter(i => i !== d && i !== p);
     let reads, writes, how;
     if (failed.has(d)) {
       // Target disk is gone: P' = XOR of the other data blocks and the new value.
       reads = others; writes = [p];
       how = `disk ${d} is failed, so the block is not written. Its new value lives only in parity:\n` +
-        `read the other data blocks, then P′ = ${[...others.map(i => hex(row[i].value)), hex(v)].join(" ⊕ ")}`;
+        `read the other data blocks of the row, then P${row[p].idx}′ = ` +
+        `${[...others.map(i => `D${row[i].idx}`), `D${row[d].idx}_new`].join(" ⊕ ")} = ` +
+        `${[...others.map(i => hex(row[i].value)), hex(v)].join(" ⊕ ")} = ` +
+        `${hex(others.reduce((a, i) => a ^ row[i].value, v))}`;
     } else if (failed.has(p)) {
       reads = []; writes = [d];
       how = `parity disk ${p} is failed, so only the data is written. This stripe now has no redundancy.`;
     } else {
       reads = [d, p]; writes = [d, p];
-      how = `read-modify-write: read old D${row[d].idx} and P${row[p].idx}, then\n` +
-        `P′ = ${hex(row[p].value)} ⊕ ${hex(old)} ⊕ ${hex(v)} = ${hex(row[p].value ^ old ^ v)}, write D and P`;
+      const D = `D${row[d].idx}`, P = `P${row[p].idx}`, newP = row[p].value ^ old ^ v;
+      const rowD = d3.range(n).filter(i => row[i].type === "D");
+      how = `read-modify-write: read old ${D} (disk ${d}) and old ${P} (disk ${p}); new ${D} comes from the host.\n` +
+        `${P}′ = ${P}_old ⊕ ${D}_old ⊕ ${D}_new = ${hex(row[p].value)} ⊕ ${hex(old)} ⊕ ${hex(v)} = ${hex(newP)}\n` +
+        `check, XOR of the whole row: ${rowD.map(i => hex(i === d ? v : row[i].value)).join(" ⊕ ")} = ${hex(newP)} ✓`;
     }
     row[d].value = v;
     row[p].value = row.filter(c => c.type === "D").reduce((a, c) => a ^ c.value, 0);
