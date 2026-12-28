@@ -260,7 +260,7 @@ function writePathsView(el) {
   const status = bar.append("span").attr("class", "status");
   const legend = root.append("div").attr("class", "legend");
   legend.selectAll("span").data([
-    ["data", "data block (click to toggle update)"],
+    ["data", "data block"],
     ["parity", "parity P"],
     ["rec", "extra READ needed"],
   ]).join("span").html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
@@ -299,13 +299,7 @@ function writePathsView(el) {
         opTag = "WRITE"; stroke = "var(--ink)";
       }
 
-      const g = svg.append("g").attr("class", "cell" + (!isP ? " selectable" : ""))
-        .attr("transform", `translate(${x},22)`)
-        .on("click", () => {
-          if (isP) return;
-          if (dirty.has(d)) { if (dirty.size > 1) dirty.delete(d); } else dirty.add(d);
-          render();
-        });
+      const g = svg.append("g").attr("class", "cell").attr("transform", `translate(${x},22)`);
       g.append("rect").attr("width", CW).attr("height", CH)
         .attr("fill", isP ? "var(--parity)" : "var(--data)").attr("opacity", opacity)
         .attr("stroke", stroke).attr("stroke-width", stroke === "none" ? 0 : 2.5);

@@ -56,7 +56,7 @@
     <li><b>Reconstruct-Write (RCW):</b> when updating <b>more than half</b> the stripe, it is cheaper to read the <code>(n − 1 − k)</code> <i>untouched</i> data blocks, compute new P from scratch, and write the <i>k</i> new blocks + P: always <code>n</code> I/Os total.</li>
     <li><b>Full-Stripe Write:</b> when all <code>n − 1</code> data blocks are overwritten, <b>zero reads</b> are needed: <code>n</code> writes for <code>n − 1</code> logical blocks (effective penalty <code>n / (n − 1)</code>, e.g. <code>1.25×</code> on 5 disks).</li>
   </ul>
-  <p class="viz-caption"><b>Click 1 to 4 data blocks</b> in this 5-disk RAID 5 stripe to mark them for update, and compare RMW vs Reconstruct-Write vs Full-Stripe I/O cost.</p>
+  <p class="viz-caption"><b>Pick how many data blocks</b> are updated in this 5-disk RAID 5 stripe to compare RMW vs Reconstruct-Write vs Full-Stripe I/O cost.</p>
   <div class="viz" id="wpath-viz"></div>
   <div class="aside">
     <p><b>Why write-back caches matter so much.</b> A controller or OS write-back cache buffers bursty small writes in RAM and <b>coalesces</b> adjacent writes into full-stripe writes before flushing to disk — turning a 4× (RAID 5) or 6× (RAID 6) penalty into ~1.2×. The catch is power loss while dirty data sits in RAM, which Chapter 6 addresses with battery/flash-backed caches and journals.</p>
