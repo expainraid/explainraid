@@ -138,7 +138,7 @@ export function arrayView(el, level, n) {
   function explainFor(level, f, lost, n) {
     if (f === 0) return `Tolerates ${lv.tolerance === Infinity ? n - 1 : lv.tolerance} failure(s). ` +
       (ioDemo ? "Click a data block to select it, or a disk header to fail the disk." : "Click a disk to fail it.");
-    if (level === "raid0") return "No redundancy: every stripe lost a block, so every file larger than one chunk is damaged.";
+    if (level === "raid0") return `No redundancy: every stripe lost a chunk, so filesystem metadata and any contiguous file larger than ${n - 1} chunks are damaged. The array is unusable.`;
     if (level === "raid1") return lost ? "All copies gone." : "Reads are served from a surviving copy. Nothing is computed.";
     if (lost) return `${f} failures exceed what ${lv.name} can solve: each stripe has ${level === "raid6" ? "2 equations" : "1 equation"}, now with more unknowns.`;
     if (level === "raid6") return f === 1 ? "One unknown per stripe: P alone suffices (or Q, if P was lost)." :

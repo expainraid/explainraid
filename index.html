@@ -26,7 +26,7 @@
 
 <section id="raid0" class="level skim">
   <h2><span class="tag">RAID 0</span> Striping, no redundancy</h2>
-  <p>Blocks are split round-robin across <i>n</i> disks. Capacity is <code>n × size</code> and throughput scales with <i>n</i>. One failure loses <b>everything</b>, because every file has blocks on every disk. Fail any disk below.</p>
+  <p>Blocks are split round-robin across <i>n</i> disks. Capacity is <code>n × size</code> and throughput scales with <i>n</i>. One failure makes the <b>whole array</b> unusable: every stripe loses a chunk, breaking filesystem metadata and any contiguous file larger than <code>(n − 1)</code> chunks. Fail any disk below.</p>
   <div class="viz" data-level="raid0" data-n="4"></div>
 </section>
 
