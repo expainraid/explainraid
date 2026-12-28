@@ -59,14 +59,14 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
   [V] Interactive aligned vs misaligned write crossing chunk/stripe boundaries on RAID 5
 
 ## 5. Failure, Degradation, Rebuild
-- 5.1 States: optimal → degraded → rebuilding → optimal (or failed)
-  [V] State machine with a timeline
-- 5.2 Reconstruction on the fly: serving reads from parity
-- 5.3 Rebuild: time, load on surviving disks, hot spares
-- 5.4 The rebuild window risk: second failure, correlated failures (same batch, same age)
-- 5.5 URE (unrecoverable read error) math: why big-disk RAID 5 is risky
-  [V] Calculator: disk size × count × URE rate → probability of clean rebuild
-- 5.6 MTTDL intuition (mean time to data loss) and its limits
+- 5.1 Array lifecycle & failure states: optimal → degraded → rebuilding → optimal (or failed), plus TLER/ERC
+  [V] Interactive state machine (RAID 5 vs RAID 6) with disk-fail, spare/rebuild, and 2nd-failure transitions
+- 5.2 Rebuild time, foreground contention & hot spares: bandwidth split, throttling, manual swap vs hot spare vs declustered spares
+  [V] Interactive rebuild-duration & contention simulator (disk size, drive class, foreground load %, replacement mode)
+- 5.3 URE math during rebuild: clean-rebuild probability across levels and what a URE actually breaks
+  [V] Interactive calculator comparing RAID 1, 5, 50, 6, and 60 across disk count, disk size, and URE rate
+- 5.4 Rebuild-window risk & MTTDL (and why it lies): independent-failure math vs correlated failures (same batch, shock, rebuild stress)
+  [V] Interactive MTTDL vs rebuild-window curve showing how MTTR and correlated stress collapse theoretical reliability
 
 ## 6. Consistency & Integrity
 - 6.1 The write hole: crash mid-stripe leaves parity inconsistent

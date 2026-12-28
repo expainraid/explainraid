@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 5: Failure, Degradation &amp; Rebuild</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <b>Ch 5</b></span></span>
+  <nav>
+    <a href="#lifecycle">States</a><a href="#rebuild">Rebuild</a><a href="#ure">URE Math</a><a href="#mttdl">MTTDL</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 5</p>
+  <h1>Failure, degradation &amp; rebuild</h1>
+  <p class="lede">Redundancy does not eliminate data loss — it buys a <b>recovery window</b>. Whether an array survives a disk failure depends on how long it stays exposed, how hard surviving disks work during rebuild, and whether failures are truly independent.</p>
+</section>
+
+<section id="lifecycle" class="level">
+  <h2><span class="tag">5.1</span> Array lifecycle &amp; failure states</h2>
+  <p>A RAID array moves through four states. Losing a disk drops the array from <b>Optimal</b> to <b>Degraded</b>: data is still served (reconstructed on the fly for reads, as shown in Chapters 2 and 4.2), but fault tolerance is reduced. Inserting a replacement or activating a hot spare moves the array to <b>Rebuilding</b> — where it remains <i>just as vulnerable</i> to another failure until the last stripe finishes copying.</p>
+  <ul class="facts">
+    <li><b>RAID 5 (1-fault-tolerant):</b> any second failure during <i>Degraded</i> or <i>Rebuilding</i> moves the array straight to <b>Failed</b>.</li>
+    <li><b>RAID 6 (2-fault-tolerant):</b> a second failure leaves the array <i>Degraded (2 down)</i> — still readable and rebuildable — and only a <b>third</b> failure before recovery kills it.</li>
+  </ul>
+  <p class="viz-caption"><b>Trigger disk failures, start a rebuild, or inject a failure mid-rebuild</b> to step through the state machine for RAID 5 vs RAID 6.</p>
+  <div class="viz" id="state-viz"></div>
+  <div class="aside">
+    <p><b>TLER / ERC (Time-Limited Error Recovery).</b> Disks rarely fail cleanly overnight — they often stall retrying a single weak sector. Consumer drives retry internally for <b>30–120 seconds</b>, causing a RAID controller or Linux <code>md</code> to time out and <b>kick a mostly healthy disk out of the array</b>. NAS and enterprise drives (TLER / ERC / CCTL) cap internal retries at <b>~7 seconds</b> and return a read error quickly so RAID can reconstruct that one sector from parity and overwrite it without dropping the whole disk.</p>
+  </div>
+</section>
+
+<section id="rebuild" class="level">
+  <h2><span class="tag">5.2</span> Rebuild time, foreground contention &amp; hot spares</h2>
+  <p>A 16 TB HDD streaming sequentially at 180 MB/s takes ~25 hours in an idle lab — and often <b>2–4 days</b> in production. Every surviving disk must read its full capacity while simultaneously serving live application I/O. On spinning disks, random foreground seeks shatter sequential rebuild throughput; controllers therefore <b>throttle</b> rebuild bandwidth (e.g. Linux <code>md</code> <code>sync_speed_min</code> / <code>sync_speed_max</code>), trading application latency directly against exposure time.</p>
+  <ul class="facts">
+    <li><b>Total vulnerable window (MTTR):</b> <code>detection &amp; swap delay + rebuild time</code>. A <b>hot spare</b> cuts human swap delay from hours (or a weekend) down to seconds.</li>
+    <li><b>Single-target bottleneck:</b> in classic RAID, all reconstructed blocks write to <b>one</b> replacement disk, capping rebuild speed at a single drive's write rate.</li>
+  </ul>
+  <p class="viz-caption"><b>Adjust disk size, drive class, foreground load, and spare mode</b> to see how seek contention and manual swap delay stretch the vulnerable window.</p>
+  <div class="viz" id="rebuild-viz"></div>
+  <div class="aside">
+    <p><b>Declustered / distributed spares.</b> In large enterprise arrays and distributed systems, spare capacity is spread across <i>all</i> drives instead of sitting idle on one dedicated hot spare. When a disk fails, reconstructed blocks are written in parallel across <code>n − 1</code> surviving disks, removing the single-disk write bottleneck and cutting rebuild time dramatically.</p>
+  </div>
+</section>
+
+<section id="ure" class="level">
+  <h2><span class="tag">5.3</span> URE math during rebuild</h2>
+  <p>Rebuilding one failed disk in an <i>n</i>-disk RAID 5 requires reading <code>(n − 1) × disk size</code> bits across the surviving drives without hitting an <b>unrecoverable read error (URE)</b>. If each bit fails independently with rate <code>u</code>, the probability of reading <code>B</code> bits cleanly is:</p>
+  <p class="parity-live">P(clean rebuild) = (1 − u)^B ≈ e^(−B · u)    where B = (disks read) × (disk size in bits)</p>
+  <p>In RAID 50, only the failed sub-group rebuilds (fewer bits read). In RAID 6 / 60, a single URE is absorbed by the second parity — data loss from UREs requires <b>two</b> UREs landing in the <i>exact same stripe</i>, which has negligible probability.</p>
+  <p class="viz-caption"><b>Adjust disk count, disk size, and URE rate</b> to compare clean-rebuild probabilities across RAID 1, 5, 50, 6, and 60.</p>
+  <div class="viz" id="ure-viz"></div>
+  <div class="aside">
+    <p><b>Real-world nuance on UREs.</b> Spec-sheet URE rates (<code>10⁻¹⁴</code> consumer, <code>10⁻¹⁵</code> enterprise) are worst-case <b>upper bounds</b>, not uniform per-bit constants — real media errors cluster in bad sectors rather than arriving uniformly. Moreover, hitting one URE during a RAID 5 rebuild does not necessarily destroy the entire array: it corrupts that <b>one unreadable stripe</b> (one file, or filesystem metadata if unlucky). The true array-wide killer during a long rebuild is a <b>full second disk failure</b>.</p>
+  </div>
+</section>
+
+<section id="mttdl" class="level">
+  <h2><span class="tag">5.4</span> Rebuild-window risk &amp; MTTDL (and why it lies)</h2>
+  <p>Under the classic Markov model (independent, constant-rate failures with single-disk <code>MTBF = 8760 / AFR</code> and repair window <code>MTTR</code>), RAID 5 loses data when a second disk fails among the <code>n − 1</code> survivors during rebuild, giving:</p>
+  <p class="parity-live">P(2nd fail in rebuild) ≈ 1 − e^(−(n − 1)·k·MTTR / MTBF)     ·     MTTDL(R5) ≈ MTBF² / (n·(n − 1)·k·MTTR)</p>
+  <p>Because <code>MTBF</code> is squared, textbook MTTDL predicts <b>centuries or millennia</b> — which is why MTTDL routinely lulls teams into a false sense of security. Real failures are <b>correlated</b> (<code>k &gt; 1</code>): drives from the same batch age together, share the same power/cooling/vibration shock, and the heavy read stress of a rebuild exposes latent bad sectors on surviving disks at the worst possible moment.</p>
+  <p class="viz-caption"><b>Adjust disk count, rebuild window (MTTR), drive AFR, and correlated-stress factor <code>k</code></b> to see how quickly correlated failures collapse theoretical MTTDL.</p>
+  <div class="viz" id="mttdl-viz"></div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 5 draft · <a href="chapter4.html">← Chapter 4: Performance</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter5.js"></script>
+</body>
+</html>
