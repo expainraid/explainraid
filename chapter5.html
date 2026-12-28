@@ -48,6 +48,7 @@
   <div class="viz" id="rebuild-viz"></div>
   <div class="aside">
     <p><b>Declustered / distributed spares.</b> In large enterprise arrays and distributed systems, spare capacity is spread across <i>all</i> drives instead of sitting idle on one dedicated hot spare. When a disk fails, reconstructed blocks are written in parallel across <code>n − 1</code> surviving disks, removing the single-disk write bottleneck and cutting rebuild time dramatically.</p>
+    <p><b>Why Markov repair math oversimplifies rebuilds.</b> Classic reliability models (Section 5.4) treat repair as a memoryless exponential process with constant rate <code>1 / MTTR</code> — implying a rebuild is just as likely to finish in the next minute whether it started 5 minutes ago or 20 hours ago. Real rebuilds are <b>deterministic</b>: they pay a fixed detection/swap delay before copying byte 0, then stream a fixed number of terabytes at a rate that stretches under live I/O spikes or sector retries. Cutting swap delay (hot spares) and capping contention therefore reduce real exposure more than a single average <code>MTTR</code> number reveals.</p>
   </div>
 </section>
 
