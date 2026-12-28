@@ -157,7 +157,7 @@ function mitigationView(el) {
       id: "ppl", label: "Partial Parity Log (PPL)", safe: true, badge: "CLOSED — D1 = 0x45",
       boxes: [
         { title: "PPL on disk", val: "D1⊕D2 = 0xC5", col: "var(--rec)" },
-        { title: "Disk 0 (D0)", val: "0x3A (torn)", col: "var(--data)" },
+        { title: "Disk 0 (D0)", val: "0x3A (mid-write)", col: "var(--data)" },
         { title: "Disk 1 (D1)", val: "FAILED", col: "var(--fail)" },
         { title: "Disk 2 (D2)", val: "0x80", col: "var(--data)" },
       ],
