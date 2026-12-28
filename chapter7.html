@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 7: Implementations</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <b>Ch 7</b> · <a href="glossary.html">Glossary</a></span></span>
+  <nav>
+    <a href="#hw-sw">HW vs SW</a><a href="#three-layer">3-Layer Wall</a><a href="#erasure">Erasure Coding</a><a href="#ssds">SSDs</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 7</p>
+  <h1>Implementations</h1>
+  <p class="lede">The math of RAID is identical everywhere, but <b>where</b> you run it — on a dedicated card, in the OS kernel, across a cluster of servers, or on flash SSDs — changes recovery, portability, and failure modes completely.</p>
+</section>
+
+<section id="hw-sw" class="level">
+  <h2><span class="tag">7.1</span> Hardware RAID vs software RAID vs "fake RAID"</h2>
+  <p>Three places can execute the RAID mapping layer:</p>
+  <ul class="facts">
+    <li><b>Hardware RAID:</b> a dedicated PCIe card with its own processor and Battery/Flash-Backed Write Cache (BBU/FBWC). Offloads parity math and closes the write hole in hardware, but writes <b>vendor-proprietary metadata</b> — if the card dies, you need a compatible replacement controller to mount the array.</li>
+    <li><b>Software RAID (Linux <code>md</code>, Windows Storage Spaces):</b> runs on the host CPU over a plain <b>Host Bus Adapter (HBA)</b> in pass-through ("IT") mode. Modern CPUs compute XOR and GF(2⁸) at tens of GB/s, and standard open metadata lets you move drives to <b>any</b> machine and assemble immediately.</li>
+    <li><b>Motherboard "fake RAID":</b> firmware stub in BIOS/UEFI plus a proprietary OS driver. It gives you <b>zero</b> hardware offload, <b>no</b> BBU cache, and <b>motherboard lock-in</b> — the worst of both worlds.</li>
+  </ul>
+  <p class="viz-caption"><b>Switch implementation</b> and press <b>Kill controller / board</b> to compare where RAID runs and what happens when the hardware fails.</p>
+  <div class="viz" id="impl-viz"></div>
+</section>
+
+<section id="three-layer" class="level">
+  <h2><span class="tag">7.2</span> Limits of the classic 3-layer stack</h2>
+  <p>Traditional Linux and enterprise storage stacks separate three independent layers: <b>Filesystem</b> (ext4 / XFS) on top of a <b>Volume Manager</b> (LVM) on top of <b>Block RAID</b> (hardware card or Linux <code>md</code>). Because each layer only sees opaque blocks below it, the layers are <b>blind to each other</b>:</p>
+  <ul class="facts">
+    <li><b>Free-space blindness:</b> RAID does not know which blocks hold live files vs deleted space, so a rebuild copies every terabyte of the disk.</li>
+    <li><b>Crash-boundary blindness:</b> filesystem journaling does not make the underlying RAID stripe atomic (the write hole in Chapter 6.1).</li>
+    <li><b>Integrity blindness:</b> the filesystem trusts the block device, and classic RAID has no per-block checksums (bit rot in Chapter 6.3).</li>
+  </ul>
+  <p class="viz-caption"><b>Trigger each event</b> to see where the classic 3-layer stack hits a blind wall — motivating integrated Copy-on-Write filesystems like <b>ZFS</b> (Chapters 9–10) and <b>Btrfs</b>.</p>
+  <div class="viz" id="stack-viz"></div>
+</section>
+
+<section id="erasure" class="level">
+  <h2><span class="tag">7.3</span> Erasure coding at scale (k + m)</h2>
+  <p><b>Erasure Coding (EC)</b> generalizes RAID 5 and RAID 6 from disks inside one server to <b>nodes and racks across a distributed cluster</b> (Ceph, MinIO, S3, Backblaze). An object is split into <code>k</code> data chunks plus <code>m</code> Reed–Solomon parity chunks spread across <code>k + m</code> independent servers:</p>
+  <p class="parity-live">RAID 5 = (n − 1) + 1   ·   RAID 6 = (n − 2) + 2   ·   General EC = k + m  (survives any m node failures)</p>
+  <p>Compared to <b>3× replication</b> (300% raw storage, survives 2 failures), a <code>6 + 3</code> erasure code survives <b>3</b> simultaneous server failures while using only <code>9 / 6 = 150%</code> raw storage — cutting hardware cost in half for large objects, at the expense of extra network traffic on small updates and rebuilds.</p>
+  <p class="viz-caption"><b>Tune <code>k</code> and <code>m</code></b> and click server nodes to fail them — compare raw storage overhead against 3× replication.</p>
+  <div class="viz" id="ec-viz"></div>
+</section>
+
+<section id="ssds" class="level">
+  <h2><span class="tag">7.4</span> SSDs change the picture: TRIM, write amplification &amp; wear-out</h2>
+  <p>Flash SSDs eliminate mechanical seeks — cutting rebuild times from days to hours and making RAID 5/6 random IOPS fast enough for many workloads — but introduce three flash-specific failure and endurance dynamics:</p>
+  <ul class="facts">
+    <li><b>Write Amplification Factor (WAF):</b> flash must erase large blocks before rewriting; without the <b>TRIM</b> (block-discard) command passed through the RAID layer, the SSD's garbage collector copies deleted pages repeatedly, multiplying internal flash wear.</li>
+    <li><b>Parity penalty multiplies wear:</b> every small random write on RAID 5 (4×) or RAID 6 (6×) burns more <b>Terabytes Written (TBW)</b> endurance than RAID 10 (2×).</li>
+    <li><b>Simultaneous wear-out:</b> identical SSDs bought in the same batch and written symmetrically by RAID hit their endurance cliff <b>within days of each other</b> — turning a 1-disk failure into a correlated multi-disk failure (Chapter 5.4).</li>
+  </ul>
+  <p class="viz-caption"><b>Compare RAID level, TRIM pass-through, and drive batching</b> over a heavy random-write workload to watch TBW endurance burn across disks.</p>
+  <div class="viz" id="ssd-viz"></div>
+  <div class="aside">
+    <p><b>Practical rule for SSD arrays.</b> Mix drive batches or models (or pre-wear / stagger replacements) so all drives do not hit 100% TBW on the same week, verify that your RAID layer passes <code>TRIM</code>/discard cleanly, and use enterprise SSDs with <b>Power-Loss Protection (PLP)</b> capacitors so in-flight flash translation tables survive sudden power cuts.</p>
+  </div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 7 draft · <a href="chapter6.html">← Chapter 6: Consistency &amp; Integrity</a> · <a href="glossary.html">Glossary →</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter7.js"></script>
+</body>
+</html>
