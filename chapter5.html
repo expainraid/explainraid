@@ -70,6 +70,9 @@
   <p>Because <code>MTBF</code> is squared, textbook MTTDL predicts <b>centuries or millennia</b> — which is why MTTDL routinely lulls teams into a false sense of security. Real failures are <b>correlated</b> (<code>k &gt; 1</code>): drives from the same batch age together, share the same power/cooling/vibration shock, and the heavy read stress of a rebuild exposes latent bad sectors on surviving disks at the worst possible moment.</p>
   <p class="viz-caption"><b>Adjust disk count, rebuild window (MTTR), drive AFR, and correlated-stress factor <code>k</code></b> to see how quickly correlated failures collapse theoretical MTTDL.</p>
   <div class="viz" id="mttdl-viz"></div>
+  <div class="aside">
+    <p><b>What the Markov MTTDL model assumes (and where it breaks).</b> The formula above treats the array as a continuous-time Markov chain with four strong assumptions: (1) <b>constant, memoryless failure rate</b> — a 5-year-old drive is assumed no more likely to fail than a 6-month-old one, ignoring infant mortality and wear-out; (2) <b>strictly independent disks</b> — no shared manufacturing batch, power/thermal shock, or rebuild stress; (3) <b>exponential repair time</b> — treating rebuild as memoryless instead of a deterministic multi-hour copy that slows down under load; and (4) <b>zero latent errors or human mistakes</b> — ignoring bad sectors discovered mid-rebuild, firmware bugs, and pulling the wrong drive. That is why MTTDL is useful for <i>relative</i> comparisons (e.g. RAID 5 vs RAID 6, or 6 h vs 48 h rebuilds), not as a literal calendar prediction.</p>
+  </div>
 </section>
 </main>
 
