@@ -14,10 +14,9 @@ function qdView(el) {
     ["pwrite", "Parallel write (wait slowest)"],
   ];
   const btns = modes.map(([k, lbl]) =>
-    bar.append("button").text(lbl).on("click", () => { mode = k; render(false); })
+    bar.append("button").text(lbl).on("click", () => { mode = k; render(true); })
   );
-  bar.append("button").text("Animate I/O ▸").on("click", () => render(true));
-  bar.append("button").text("Re-sample latencies").on("click", () => { genBatch(); render(false); });
+  bar.append("button").text("Re-sample latencies").on("click", () => { genBatch(); render(true); });
   const status = bar.append("span").attr("class", "status");
   const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
