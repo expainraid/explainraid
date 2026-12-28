@@ -14,9 +14,10 @@ function qdView(el) {
     ["pwrite", "Parallel write (wait slowest)"],
   ];
   const btns = modes.map(([k, lbl]) =>
-    bar.append("button").text(lbl).on("click", () => { mode = k; render(); })
+    bar.append("button").text(lbl).on("click", () => { mode = k; render(false); })
   );
-  bar.append("button").text("Re-sample latencies").on("click", () => { genBatch(); render(); });
+  bar.append("button").text("Animate I/O ▸").on("click", () => render(true));
+  bar.append("button").text("Re-sample latencies").on("click", () => { genBatch(); render(false); });
   const status = bar.append("span").attr("class", "status");
   const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
@@ -28,12 +29,12 @@ function qdView(el) {
       id: i,
       disk: i % n,
       lat: sampleLat(),
-      // For parallel write: 4 disk latencies per logical write (show 2 writes)
+      // For parallel write: 4 disk latencies per logical write (show 3 writes)
       lats: Array.from({ length: n }, () => sampleLat()),
     }));
   }
 
-  function render() {
+  function render(animate) {
     btns.forEach((b, i) => b.classed("active", modes[i][0] === mode));
     svgWrap.html("");
 
@@ -90,22 +91,42 @@ function qdView(el) {
         .attr("fill", "#fafaf7").attr("stroke", "#e4e2da").attr("rx", 3);
     }
 
+    // Shared real-time scale (45 ms animation per 1 ms simulated) so QD=4 visibly finishes ~3x faster than QD=1.
+    const SCALE = 45;
     bars.forEach(b => {
       const y = TOP + b.disk * ROW;
+      const fullW = Math.max(4, xScale(b.start + b.dur) - xScale(b.start) - 1);
       const g = svg.append("g");
-      g.append("rect").attr("x", xScale(b.start)).attr("y", y + 1)
-        .attr("width", Math.max(4, xScale(b.start + b.dur) - xScale(b.start) - 1)).attr("height", BH - 2).attr("rx", 3)
+      if (animate) {
+        g.append("rect").attr("x", xScale(b.start)).attr("y", y + 1)
+          .attr("width", fullW).attr("height", BH - 2).attr("rx", 3).attr("fill", "#e8e6de");
+      }
+      const rect = g.append("rect").attr("x", xScale(b.start)).attr("y", y + 1)
+        .attr("width", animate ? 0 : fullW).attr("height", BH - 2).attr("rx", 3)
         .attr("fill", b.slow ? "var(--parity)" : "var(--data)");
-      const bw = xScale(b.start + b.dur) - xScale(b.start);
-      if (bw > 34) {
-        g.append("text").attr("x", xScale(b.start) + bw / 2).attr("y", y + BH / 2 + 4)
-          .attr("text-anchor", "middle").attr("fill", "#fff").style("font", "10.5px var(--mono)").text(b.label);
+      if (animate) {
+        rect.transition().delay(b.start * SCALE).duration(b.dur * SCALE).ease(d3.easeLinear).attr("width", fullW);
+      }
+      if (fullW > 34) {
+        const txt = g.append("text").attr("x", xScale(b.start) + fullW / 2).attr("y", y + BH / 2 + 4)
+          .attr("text-anchor", "middle").attr("fill", "#fff").style("font", "10.5px var(--mono)")
+          .attr("opacity", animate ? 0 : 1).text(b.label);
+        if (animate) {
+          txt.transition().delay(b.start * SCALE + b.dur * SCALE * 0.35).duration(120).attr("opacity", 1);
+        }
       }
     });
 
-    // Total elapsed line
+    // Total elapsed line (and sweeping playhead during animation)
     svg.append("line").attr("x1", xScale(totalMs)).attr("y1", TOP - 4).attr("x2", xScale(totalMs)).attr("y2", TOP + n * ROW + 2)
       .attr("stroke", "var(--ink)").attr("stroke-width", 1.5).attr("stroke-dasharray", "3 2");
+    if (animate) {
+      svg.append("line").attr("x1", xScale(0)).attr("y1", TOP - 4).attr("x2", xScale(0)).attr("y2", TOP + n * ROW + 2)
+        .attr("stroke", "var(--rec)").attr("stroke-width", 2)
+        .transition().duration(totalMs * SCALE).ease(d3.easeLinear)
+        .attr("x1", xScale(totalMs)).attr("x2", xScale(totalMs))
+        .transition().duration(250).attr("opacity", 0).remove();
+    }
 
     const effIops = Math.round((logicalDone / totalMs) * 1000);
     status.attr("class", "status " + (mode === "qd4" ? "ok" : "warn"))
