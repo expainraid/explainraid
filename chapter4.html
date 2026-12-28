@@ -34,6 +34,9 @@
   </ul>
   <p class="viz-caption"><b>Switch modes</b> and run a batch of 8 random requests across 4 disks to see why QD = 1 wastes parallelism and why parallel writes wait for the slowest disk.</p>
   <div class="viz" id="qd-viz"></div>
+  <div class="aside">
+    <p><b>Independent ops vs multi-disk ops.</b> RAID does not switch between these as modes — they are different kinds of requests. In <b>QD = 4</b>, each request touches only one disk (e.g. small random reads), so <code>op0</code> completes without waiting for <code>op1</code>. A <b>multi-disk write</b> is a single logical request that must commit across several disks before returning completion — every mirrored write (RAID 1/10), every parity update (RAID 5/6), and any I/O larger than one chunk — so its latency is always bound by the slowest participating disk.</p>
+  </div>
 </section>
 
 <section id="reads" class="level">

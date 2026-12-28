@@ -9,9 +9,9 @@ function qdView(el) {
   const root = d3.select(el);
   const bar = root.append("div").attr("class", "toolbar");
   const modes = [
-    ["qd1", "QD = 1 (serial)"],
-    ["qd4", "QD = 4 (concurrent)"],
-    ["pwrite", "Parallel write (wait slowest)"],
+    ["qd1", "QD = 1 (independent ops)"],
+    ["qd4", "QD = 4 (independent ops)"],
+    ["pwrite", "Multi-disk write (mirror / stripe)"],
   ];
   const btns = modes.map(([k, lbl]) =>
     bar.append("button").text(lbl).on("click", () => { mode = k; render(true); })
@@ -141,7 +141,7 @@ function qdView(el) {
     } else {
       const avgOne = ops.slice(0, 3).flatMap(o => o.lats).reduce((a, v) => a + v, 0) / (3 * n);
       const avgMax = totalMs / 3;
-      explain.text(`3 parallel writes took ${totalMs.toFixed(1)} ms (avg ${avgMax.toFixed(1)} ms/write vs ${avgOne.toFixed(1)} ms single-disk mean).\n` +
+      explain.text(`3 multi-disk writes took ${totalMs.toFixed(1)} ms (avg ${avgMax.toFixed(1)} ms/write vs ${avgOne.toFixed(1)} ms single-disk mean).\n` +
         `Orange bars mark the slowest disk in each write: every write waits for max(t₀…t₃).`);
     }
   }
