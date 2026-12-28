@@ -53,7 +53,9 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
   [V] Click 1–4 data blocks on a 5-disk RAID 5 stripe to compare RMW, RCW, and Full-Stripe I/O cost
 - 4.4 Mixed-workload effective IOPS (`n·R / (r + w·penalty)`)
   [V] Interactive calculator with disk count, drive type (HDD/SSD/NVMe), and read/write mix slider
-- 4.5 Chunk size and alignment: choosing stripe size for the workload; misalignment cost
+- 4.5 Chunk size trade-off: small random concurrency vs large sequential parallelism
+  [V] Interactive chunk-size selector (16–256 KB) comparing a 64 KB random request vs a 256 KB sequential stream across 4 data disks
+- 4.6 Stripe alignment: why misaligned partitions or filesystems double physical I/Os
   [V] Interactive aligned vs misaligned write crossing chunk/stripe boundaries on RAID 5
 
 ## 5. Failure, Degradation, Rebuild

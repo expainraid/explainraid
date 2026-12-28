@@ -437,7 +437,126 @@ function mixedIopsView(el) {
   render();
 }
 
-// --- 4.5 Chunk size and stripe alignment ---
+// --- 4.5 Chunk size trade-off (random concurrency vs sequential parallelism) ---
+function chunkView(el) {
+  const n = 4, trackKB = 256;
+  const sizes = [16, 64, 128, 256];
+  let chunkKB = 64;
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const btns = sizes.map(sz =>
+    bar.append("button").text(`${sz} KB chunk`).on("click", () => { chunkKB = sz; render(); })
+  );
+  const status = bar.append("span").attr("class", "status");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function mapReq(reqKB) {
+    const segs = [];
+    const disks = new Set();
+    const nChunks = Math.ceil(reqKB / chunkKB);
+    for (let c = 0; c < nChunks; c++) {
+      const d = c % n;
+      const off = Math.floor(c / n) * chunkKB;
+      const len = Math.min(chunkKB, reqKB - c * chunkKB);
+      segs.push({ d, off, len, c });
+      disks.add(d);
+    }
+    return { segs, disks: disks.size };
+  }
+
+  function render() {
+    btns.forEach((b, i) => b.classed("active", sizes[i] === chunkKB));
+    svgWrap.html("");
+
+    const rnd = mapReq(64);
+    const seq = mapReq(256);
+
+    const W = 680, LEFT = 58, RIGHT = 18, ROW = 24, BH = 18, GAP = 28;
+    const panelH = 22 + n * ROW + 6;
+    const H = panelH * 2 + GAP + 16;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+    const x = d3.scaleLinear().domain([0, trackKB]).range([LEFT, W - RIGHT]);
+
+    const panels = [
+      {
+        y0: 8,
+        title: "Small random I/O (one 64 KB request)",
+        res: rnd,
+        col: rnd.disks === 1 ? "var(--rec)" : "var(--parity)",
+        badge: rnd.disks === 1
+          ? `1/${n} disk busy · ${n}× random concurrency`
+          : `${rnd.disks}/${n} disks busy for 1 request · ${Math.round(n / rnd.disks)}× concurrency`,
+      },
+      {
+        y0: 8 + panelH + GAP,
+        title: "Large sequential I/O (one 256 KB stream)",
+        res: seq,
+        col: seq.disks === n ? "var(--data)" : "var(--parity)",
+        badge: `${seq.disks}/${n} disks streaming · ${seq.disks}× throughput`,
+      },
+    ];
+
+    panels.forEach(p => {
+      svg.append("text").attr("x", LEFT).attr("y", p.y0 + 12)
+        .style("font", "600 12px var(--sans)").attr("fill", "var(--ink)").text(p.title);
+      svg.append("text").attr("x", W - RIGHT).attr("y", p.y0 + 12).attr("text-anchor", "end")
+        .style("font", "600 11.5px var(--mono)").attr("fill", p.col).text(p.badge);
+
+      for (let d = 0; d < n; d++) {
+        const y = p.y0 + 22 + d * ROW;
+        svg.append("text").attr("class", "disk-label").attr("x", LEFT - 8).attr("y", y + BH / 2 + 4)
+          .attr("text-anchor", "end").text(`disk ${d}`);
+        svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", W - LEFT - RIGHT).attr("height", BH)
+          .attr("fill", "#fafaf7").attr("stroke", "#e4e2da").attr("rx", 3);
+        // Chunk dividers on each disk
+        for (let off = chunkKB; off < trackKB; off += chunkKB) {
+          svg.append("line").attr("x1", x(off)).attr("x2", x(off)).attr("y1", y).attr("y2", y + BH)
+            .attr("stroke", "#dedcd3").attr("stroke-dasharray", "2 2");
+        }
+      }
+
+      p.res.segs.forEach(s => {
+        const y = p.y0 + 22 + s.d * ROW;
+        const w = Math.max(3, x(s.off + s.len) - x(s.off) - 1.5);
+        svg.append("rect").attr("x", x(s.off) + 0.75).attr("y", y + 1.5)
+          .attr("width", w).attr("height", BH - 3).attr("rx", 2.5).attr("fill", p.col);
+        if (w > 26) {
+          svg.append("text").attr("x", x(s.off) + w / 2).attr("y", y + BH / 2 + 3.5)
+            .attr("text-anchor", "middle").attr("fill", "#fff").style("font", "10px var(--mono)")
+            .text(`${s.len}K`);
+        }
+      });
+    });
+
+    // Bottom disk-offset axis
+    const axisY = panels[1].y0 + 22 + n * ROW + 12;
+    [0, 64, 128, 192, 256].forEach(kb => {
+      svg.append("text").attr("class", "stripe-label").attr("x", x(kb)).attr("y", axisY)
+        .attr("text-anchor", kb === 0 ? "start" : kb === 256 ? "end" : "middle").text(`${kb} KB`);
+    });
+
+    const balanced = rnd.disks === 1 && seq.disks === n;
+    status.attr("class", "status " + (balanced ? "ok" : "warn"))
+      .text(`Random: ${rnd.disks} disk(s) · Seq: ${seq.disks}/${n} disks`);
+
+    let note;
+    if (chunkKB === 16) {
+      note = "Too small for 64 KB random I/O: every single random request splits across all 4 disks (4 seeks per request, destroying concurrency), even though sequential streams use all 4 disks.";
+    } else if (chunkKB === 64) {
+      note = "Sweet spot for this mix: each 64 KB random request stays on 1 disk (4× concurrency), while a 256 KB sequential stream still engages all 4 disks in parallel (4× throughput).";
+    } else if (chunkKB === 128) {
+      note = "Random 64 KB requests stay on 1 disk, but a 256 KB sequential stream only spans 2 of the 4 disks (2× throughput — half the array sits idle).";
+    } else {
+      note = "Too large for 256 KB sequential I/O: the entire stream lands on disk 0 while disks 1–3 sit idle (1× throughput). Larger chunks only pay off when sequential streams exceed n × chunk size (here > 1 MB).";
+    }
+    explain.text(`Chunk size = ${chunkKB} KB on ${n} data disks (full stripe = ${n * chunkKB} KB):\n${note}`);
+  }
+  render();
+}
+
+// --- 4.6 Stripe alignment ---
 function alignView(el) {
   const chunkKB = 64, nData = 3, writeKB = 64; // 4-disk RAID 5: 3 data chunks = 192 KB per stripe
   let offsetKB = 0; // 0 .. 256 KB in 16 KB steps
@@ -532,4 +651,5 @@ qdView(document.getElementById("qd-viz"));
 readView(document.getElementById("read-viz"));
 writePathsView(document.getElementById("wpath-viz"));
 mixedIopsView(document.getElementById("iops-viz"));
+chunkView(document.getElementById("chunk-viz"));
 alignView(document.getElementById("align-viz"));
