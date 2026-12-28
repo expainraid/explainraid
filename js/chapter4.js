@@ -473,7 +473,7 @@ function chunkView(el) {
     const rndOne = mapReq(64);
     const rndReqs = Math.floor(n / rndOne.disks);
     const rndSegs = rndReqs === n
-      ? Array.from({ length: n }, (_, d) => ({ d, off: d * 64, len: 64, lbl: `R${d} 64K` }))
+      ? Array.from({ length: n }, (_, d) => ({ d, off: 0, len: 64, lbl: `R${d} 64K` }))
       : rndOne.segs.map(s => ({ ...s, lbl: `${s.len}K`, tag: "R0 (16 of 64 KB)" }));
     const seq = mapReq(256);
     const seqSegs = seq.segs.map(s => ({ ...s, lbl: `${s.len}K` }));
