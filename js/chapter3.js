@@ -487,20 +487,32 @@ function compareNested() {
   const nIn = d3.select("#cmp3N"), sIn = d3.select("#cmp3S");
   const ROWS = [
     {
-      name: "RAID 10 (1+0)", min: 4, check: n => n % 2 === 0,
-      cap: n => n / 2, tol: n => `1–${n / 2}`, surv2: n => (n - 2) / (n - 1), pen: 2,
+      name: n => `RAID 1 (${n}-way)`, min: 2, check: n => n >= 2,
+      cap: () => 1, tol: n => String(n - 1), surv2: n => (n >= 3 ? 1 : 0), pen: n => n,
     },
     {
-      name: "RAID 01 (0+1)", min: 4, check: n => n % 2 === 0,
-      cap: n => n / 2, tol: n => `1–${n / 2}`, surv2: n => (n / 2 - 1) / (n - 1), pen: 2,
+      name: () => "RAID 5", min: 3, check: n => n >= 3,
+      cap: n => n - 1, tol: () => "1", surv2: () => 0, pen: () => 4,
     },
     {
-      name: "RAID 50 (2 × R5)", min: 6, check: n => n >= 6 && n % 2 === 0,
-      cap: n => n - 2, tol: () => "1–2", surv2: n => (n / 2) / (n - 1), pen: 4,
+      name: () => "RAID 6", min: 4, check: n => n >= 4,
+      cap: n => n - 2, tol: () => "2", surv2: () => 1, pen: () => 6,
     },
     {
-      name: "RAID 60 (2 × R6)", min: 8, check: n => n >= 8 && n % 2 === 0,
-      cap: n => n - 4, tol: () => "2–4", surv2: () => 1, pen: 6,
+      name: () => "RAID 10 (1+0)", min: 4, check: n => n % 2 === 0, sep: true,
+      cap: n => n / 2, tol: n => `1–${n / 2}`, surv2: n => (n - 2) / (n - 1), pen: () => 2,
+    },
+    {
+      name: () => "RAID 01 (0+1)", min: 4, check: n => n % 2 === 0,
+      cap: n => n / 2, tol: n => `1–${n / 2}`, surv2: n => (n / 2 - 1) / (n - 1), pen: () => 2,
+    },
+    {
+      name: () => "RAID 50 (2 × R5)", min: 6, check: n => n >= 6 && n % 2 === 0,
+      cap: n => n - 2, tol: () => "1–2", surv2: n => (n / 2) / (n - 1), pen: () => 4,
+    },
+    {
+      name: () => "RAID 60 (2 × R6)", min: 8, check: n => n >= 8 && n % 2 === 0,
+      cap: n => n - 4, tol: () => "2–4", surv2: () => 1, pen: () => 6,
     },
   ];
   const render = () => {
@@ -511,17 +523,18 @@ function compareNested() {
       .join("th").text(d => d);
     ROWS.forEach(r => {
       const tr = t.append("tr");
-      tr.append("td").text(r.name);
+      if (r.sep) tr.style("border-top", "2px solid var(--border)");
+      tr.append("td").text(r.name(n));
       if (!r.check(n)) {
         tr.append("td").attr("colspan", 7).attr("class", "na").text(`needs ≥ ${r.min} even disks`);
         return;
       }
-      const cap = r.cap(n), w = n / r.pen, s2 = Math.round(100 * r.surv2(n));
+      const cap = r.cap(n), pen = r.pen(n), w = n / pen, s2 = Math.round(100 * r.surv2(n));
       tr.append("td").text(`${cap * size} TB`);
       tr.append("td").html(`${Math.round(100 * cap / n)}%<span class="bar" style="width:${(40 * cap) / n}px"></span>`);
       tr.append("td").text(r.tol(n));
       tr.append("td").text(`${s2}%`);
-      tr.append("td").text(`${r.pen}×`);
+      tr.append("td").text(`${pen}×`);
       tr.append("td").text(`${n}·R`);
       tr.append("td").html(`${+w.toFixed(2)}·R<span class="bar" style="width:${(40 * w) / n}px;background:var(--parity)"></span>`);
     });
