@@ -339,10 +339,10 @@ function mixedIopsView(el) {
   const root = d3.select(el);
   const ctl = root.append("div").attr("class", "tree-controls");
 
-  // Disks slider
+  // Disks slider (2..12, step 1 so 2-disk RAID 1 and 3-disk RAID 5 are included)
   const dGrp = ctl.append("span").attr("class", "tree-lvl");
   dGrp.append("span").attr("class", "lvl-tag").text("Disks");
-  const nIn = dGrp.append("input").attr("type", "range").attr("min", 4).attr("max", 12).attr("step", 2).property("value", n)
+  const nIn = dGrp.append("input").attr("type", "range").attr("min", 2).attr("max", 12).attr("step", 1).property("value", n)
     .style("width", "90px").on("input", function () { n = +this.value; render(); });
   const nOut = dGrp.append("span").style("font-weight", "600").text(n);
 
@@ -375,12 +375,12 @@ function mixedIopsView(el) {
     const w = writePct / 100, r = 1 - w;
     const raw = n * R;
     const levels = [
-      { name: "RAID 0", pen: 1, col: "var(--data)" },
-      { name: "RAID 10", pen: 2, col: "var(--rec)" },
-      { name: "RAID 5", pen: 4, col: "var(--parity)" },
-      { name: "RAID 6", pen: 6, col: "var(--q)" },
-      { name: `RAID 1 (${n}-way)`, pen: n, col: "var(--mirror)" },
-    ].map(l => ({ ...l, iops: raw / (r + w * l.pen) }));
+      { name: "RAID 0", pen: 1, col: "var(--data)", ok: n >= 2, req: "needs ≥ 2 disks" },
+      { name: `RAID 1 (${n}-way)`, pen: n, col: "var(--mirror)", ok: n >= 2, req: "needs ≥ 2 disks" },
+      { name: "RAID 10", pen: 2, col: "var(--rec)", ok: n >= 4 && n % 2 === 0, req: "needs ≥ 4 even disks" },
+      { name: "RAID 5", pen: 4, col: "var(--parity)", ok: n >= 3, req: "needs ≥ 3 disks" },
+      { name: "RAID 6", pen: 6, col: "var(--q)", ok: n >= 4, req: "needs ≥ 4 disks" },
+    ].map(l => ({ ...l, iops: l.ok ? raw / (r + w * l.pen) : null }));
 
     const W = 680, LEFT = 122, RIGHT = 110, TOP = 10, ROW = 34, BH = 20;
     const H = TOP + levels.length * ROW + 10;
@@ -391,6 +391,11 @@ function mixedIopsView(el) {
       const y = TOP + i * ROW;
       svg.append("text").attr("class", "disk-label").attr("x", LEFT - 10).attr("y", y + 14)
         .attr("text-anchor", "end").text(l.name);
+      if (!l.ok) {
+        svg.append("text").attr("x", LEFT).attr("y", y + 14).style("font", "11.5px var(--mono)").attr("fill", "var(--muted)")
+          .text(`not possible (${l.req})`);
+        return;
+      }
       svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", Math.max(2, x(l.iops) - LEFT))
         .attr("height", BH).attr("rx", 3).attr("fill", l.col);
       const pct = Math.round(100 * l.iops / raw);
@@ -398,9 +403,17 @@ function mixedIopsView(el) {
         .text(`${fmt(l.iops)} IOPS (${pct}%)`);
     });
 
-    const r10 = levels[1].iops, r5 = levels[2].iops, r6 = levels[3].iops;
-    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (raw ${fmt(raw)} IOPS):\n` +
-      `RAID 10 delivers ${(r10 / r5).toFixed(2)}× the IOPS of RAID 5 and ${(r10 / r6).toFixed(2)}× the IOPS of RAID 6.`);
+    const byName = nm => levels.find(l => l.name.startsWith(nm));
+    const r1 = byName("RAID 1 ("), r10 = byName("RAID 10"), r5 = byName("RAID 5"), r6 = byName("RAID 6");
+    let detail;
+    if (r10.ok && r5.ok && r6.ok) {
+      detail = `RAID 10 delivers ${(r10.iops / r5.iops).toFixed(2)}× the IOPS of RAID 5 and ${(r10.iops / r6.iops).toFixed(2)}× the IOPS of RAID 6.`;
+    } else if (r5.ok) {
+      detail = `RAID 5 delivers ${fmt(r5.iops)} IOPS vs ${fmt(r1.iops)} IOPS for ${n}-way RAID 1 (RAID 10 and RAID 6 need more disks).`;
+    } else {
+      detail = `On 2 disks only RAID 0 (${fmt(levels[0].iops)} IOPS) and 2-way RAID 1 (${fmt(r1.iops)} IOPS, 2× write penalty) are possible.`;
+    }
+    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (raw ${fmt(raw)} IOPS):\n${detail}`);
   }
   render();
 }
