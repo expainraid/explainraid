@@ -222,7 +222,7 @@ function mirrorView(el) {
   const explain = root.append("div").attr("class", "explain");
 
   let vals = [0x4a, 0x91, 0xc3];
-  let arrowG, cellGs;
+  let arrowG, pktG, linkPts, cellGs;
 
   function render(keepExplain) {
     svgWrap.html("");
@@ -238,11 +238,14 @@ function mirrorView(el) {
       .attr("fill", "var(--bg)").style("font", "600 12px var(--mono)").text("OS / Host");
 
     arrowG = svg.append("g");
+    pktG = svg.append("g").style("pointer-events", "none");
+    linkPts = [];
     cellGs = [];
 
     for (let d = 0; d < k; d++) {
       const isF = failed.has(d);
       const x1 = W / 2, y1 = 38, x2 = dx(d) + DW / 2, y2 = DY - 18;
+      linkPts[d] = { x1, y1, x2, y2 };
       arrowG.append("line").attr("class", `mlink mlink-${d}`)
         .attr("x1", x1).attr("y1", y1).attr("x2", x2).attr("y2", y2)
         .attr("stroke", isF ? "#e5c5c5" : "var(--line)").attr("stroke-width", 2)
@@ -283,10 +286,27 @@ function mirrorView(el) {
     }
   }
 
-  function pulseLink(d, color) {
+  function pulseLink(d, s, dir, color) {
     arrowG.select(`.mlink-${d}`).interrupt()
-      .attr("stroke", color).attr("stroke-width", 4)
+      .attr("stroke", color).attr("stroke-width", 3.5)
       .transition().duration(800).attr("stroke", "var(--line)").attr("stroke-width", 2);
+
+    const { x1, y1, x2, y2 } = linkPts[d];
+    const [sx, sy, ex, ey] = dir === "write" ? [x1, y1, x2, y2] : [x2, y2, x1, y1];
+    const deg = Math.atan2(ey - sy, ex - sx) * 180 / Math.PI;
+    pktG.append("polygon").attr("points", "-7,-5 7,0 -7,5").attr("fill", color)
+      .attr("transform", `translate(${sx},${sy}) rotate(${deg})`)
+      .transition().duration(550).ease(d3.easeCubicOut)
+      .attr("transform", `translate(${ex},${ey}) rotate(${deg})`)
+      .transition().duration(180).attr("opacity", 0).remove();
+
+    const cell = cellGs.find(c => c.d === d && c.s === s);
+    if (cell) {
+      cell.cg.select("rect").interrupt()
+        .style("stroke", color).style("stroke-width", "3.5px")
+        .transition().duration(850).style("stroke-width", "0px")
+        .on("end", function () { d3.select(this).style("stroke", null).style("stroke-width", null); });
+    }
   }
 
   function doWrite() {
@@ -295,7 +315,7 @@ function mirrorView(el) {
     const s = wIdx++ % vals.length, v = rnd();
     vals[s] = v;
     render(true);
-    alive.forEach(d => pulseLink(d, "var(--parity)"));
+    alive.forEach(d => pulseLink(d, s, "write", "var(--ink)"));
     explain.text(`Write LBA ${s} ← ${hex(v)}: fanned out to ${alive.length} healthy mirror(s) in parallel (disk ${alive.join(", ")}).`);
   }
 
@@ -304,7 +324,7 @@ function mirrorView(el) {
     if (!alive.length) return explain.text("All mirrors failed: read impossible.");
     const d = alive[readRR++ % alive.length], s = readRR % vals.length;
     render(true);
-    pulseLink(d, "var(--rec)");
+    pulseLink(d, s, "read", "var(--rec)");
     explain.text(`Read LBA ${s} (= ${hex(vals[s])}): served by disk ${d} alone. Round-robin across ${alive.length} surviving copy/copies.`);
   }
   render();
