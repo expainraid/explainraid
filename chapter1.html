@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 1: Building Blocks</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><b>Ch 1</b> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a></span></span>
+  <nav>
+    <a href="#lba">Blocks</a><a href="#striping">Striping</a><a href="#mirroring">Mirroring</a>
+    <a href="#parity">XOR</a><a href="#beyond-xor">2 Equations</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 1</p>
+  <h1>Building blocks</h1>
+  <p class="lede">Every RAID level — from RAID 0 to RAID 60 — is built from four primitives: <b>address mapping</b>, <b>striping</b>, <b>mirroring</b>, and <b>parity</b>. Master those four and the rest of RAID is just combinations.</p>
+</section>
+
+<section id="lba" class="level">
+  <h2><span class="tag">1.1</span> Blocks, sectors, and the logical address space</h2>
+  <p>A physical disk is just a flat array of fixed-size <b>sectors</b> (historically 512 B, modern drives 4 KB), addressed by an integer <b>LBA</b> (Logical Block Address: <code>0, 1, 2, …</code>). The operating system and filesystem do not see individual drives in a RAID array — they see <b>one virtual block device</b> with its own logical address space.</p>
+  <p>The RAID layer sits in between as an address translator: it maps each logical block <code>LBA k</code> to one or more <code>(physical disk, offset)</code> locations according to a deterministic rule.</p>
+  <p class="viz-caption"><b>Switch mapping modes</b> and click any logical block on top to trace where it lands on the physical disks.</p>
+  <div class="viz" id="lba-viz"></div>
+</section>
+
+<section id="striping" class="level">
+  <h2><span class="tag">1.2</span> Striping: chunk, stripe width, stripe</h2>
+  <p>Striping splits a contiguous range of logical blocks across multiple disks so they can be read or written <b>in parallel</b>. Three terms get confused constantly — keep them sharp:</p>
+  <ul class="facts">
+    <li><b>Chunk (stripe unit):</b> the contiguous run of bytes placed on one disk before advancing to the next disk (commonly 64 KB – 256 KB).</li>
+    <li><b>Stripe width:</b> the number of data disks <i>n</i> across which chunks rotate.</li>
+    <li><b>Stripe (full stripe):</b> one complete row across all <i>n</i> disks, holding <code>n × chunk size</code> bytes.</li>
+  </ul>
+  <p class="viz-caption"><b>Adjust the chunk size</b> and write a 256 KB file across 4 disks. Watch how chunk size controls how many disks engage in parallel.</p>
+  <div class="viz" id="stripe-viz"></div>
+</section>
+
+<section id="mirroring" class="level">
+  <h2><span class="tag">1.3</span> Mirroring: identical copies</h2>
+  <p>Striping boosts throughput and capacity, but adds <b>zero fault tolerance</b>. The simplest way to survive disk failure is <b>mirroring</b>: store identical copies of every block on <i>k</i> independent disks.</p>
+  <ul class="facts">
+    <li><b>Writes fan out:</b> one logical write becomes <i>k</i> physical writes issued in parallel; completion waits for the slowest disk.</li>
+    <li><b>Reads balance across copies:</b> any healthy disk can serve any block, so concurrent reads scale up to <i>k×</i>.</li>
+    <li><b>Zero math:</b> surviving a failure or rebuilding a replacement disk is a plain byte copy. The cost is capacity: only <code>1/k</code> of raw space is usable.</li>
+  </ul>
+  <p class="viz-caption"><b>Press Write or Read</b> to watch host I/O fan out or balance across copies. Click any disk to fail it.</p>
+  <div class="viz" id="mirror-viz"></div>
+</section>
+
+<section id="parity" class="level">
+  <h2><span class="tag">1.4</span> Parity: XOR as the core trick</h2>
+  <p>Mirroring throws away at least half your capacity. <b>Parity</b> protects <i>n − 1</i> data disks with just <b>1</b> extra disk by combining blocks bitwise with <b>XOR</b> (<code>⊕</code>):</p>
+  <ul class="facts">
+    <li><b>Bitwise rule:</b> <code>0 ⊕ 0 = 0</code>, <code>0 ⊕ 1 = 1</code>, <code>1 ⊕ 0 = 1</code>, <code>1 ⊕ 1 = 0</code> — the parity bit is <code>1</code> iff an odd number of data bits are <code>1</code>.</li>
+    <li><b>Self-inverse:</b> <code>x ⊕ x = 0</code> and <code>x ⊕ 0 = x</code>. That means XOR is its own undo operation.</li>
+    <li><b>Recovery:</b> if <code>P = D₀ ⊕ D₁ ⊕ D₂</code> and any <b>one</b> disk disappears, XORing all surviving disks cancels every other term and leaves the missing byte intact.</li>
+  </ul>
+  <p class="viz-caption"><b>Click any bit</b> on D0–D2 to flip it and watch P update in real time. <b>Click a disk label</b> to fail that disk and watch every bit rebuild from its column.</p>
+  <div class="viz" id="xor-viz"></div>
+</section>
+
+<section id="beyond-xor" class="level">
+  <h2><span class="tag">1.5</span> Beyond XOR: why two failures need a second equation</h2>
+  <p>One XOR equation can solve for <b>one</b> unknown. If <b>two</b> disks fail in the same stripe — say <code>D₀</code> and <code>D₁</code> — all you know is their XOR sum <code>D₀ ⊕ D₁ = P ⊕ D₂</code>. For a single byte, <b>256 different pairs</b> satisfy that equation, so the lost data cannot be determined.</p>
+  <p>Adding a second plain XOR disk does not help: it gives the exact same equation again. To solve two unknowns, you need a <b>second, linearly independent equation</b> with distinct weights per disk: <code>Q = 1·D₀ ⊕ 2·D₁ ⊕ 4·D₂</code>, computed in the finite field <b>GF(2⁸)</b> so multiplication never overflows a byte. Now two unknowns meet two independent equations, yielding one unique solution — the basis of RAID 6 and Reed–Solomon erasure coding.</p>
+  <p class="viz-caption"><b>Compare 1 equation (P only) vs 2 equations (P + Q)</b> when D0 and D1 are lost. With P only, drag the D0 guess slider: every guess produces a valid D1.</p>
+  <div class="viz" id="two-eq-viz"></div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 1 draft · <a href="index.html">Chapter 2: Standard levels →</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter1.js"></script>
+</body>
+</html>
