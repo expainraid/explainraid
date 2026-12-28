@@ -408,8 +408,10 @@ function mixedIopsView(el) {
     let detail;
     if (r10.ok && r5.ok && r6.ok) {
       detail = `RAID 10 delivers ${(r10.iops / r5.iops).toFixed(2)}× the IOPS of RAID 5 and ${(r10.iops / r6.iops).toFixed(2)}× the IOPS of RAID 6.`;
+    } else if (r5.ok && r6.ok) {
+      detail = `RAID 5 delivers ${fmt(r5.iops)} IOPS vs ${fmt(r6.iops)} IOPS for RAID 6 (RAID 10 needs an even number of disks).`;
     } else if (r5.ok) {
-      detail = `RAID 5 delivers ${fmt(r5.iops)} IOPS vs ${fmt(r1.iops)} IOPS for ${n}-way RAID 1 (RAID 10 and RAID 6 need more disks).`;
+      detail = `RAID 5 delivers ${fmt(r5.iops)} IOPS vs ${fmt(r1.iops)} IOPS for ${n}-way RAID 1 (RAID 6 and RAID 10 need ≥ 4 disks).`;
     } else {
       detail = `On 2 disks only RAID 0 (${fmt(levels[0].iops)} IOPS) and 2-way RAID 1 (${fmt(r1.iops)} IOPS, 2× write penalty) are possible.`;
     }
