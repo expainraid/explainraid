@@ -143,7 +143,10 @@ export function arrayView(el, level, n) {
     if (lost) return `${f} failures exceed what ${lv.name} can solve: each stripe has ${level === "raid6" ? "2 equations" : "1 equation"}, now with more unknowns.`;
     if (level === "raid6") return f === 1 ? "One unknown per stripe: P alone suffices (or Q, if P was lost)." :
       "Two unknowns per stripe, solved from two independent equations: P (XOR) and Q (GF(2⁸) weighted sum).";
-    return "Each lost block = XOR of the surviving blocks in its stripe. Every degraded read now touches the whole stripe.";
+    if (level === "raid4" && failed.has(n - 1)) {
+      return `Parity disk ${n - 1} failed: all data blocks are still on healthy disks, so reads still cost 1 I/O. The array has no redundancy until it is rebuilt.`;
+    }
+    return "Each lost block = XOR of the surviving blocks in its stripe. Reads to the failed disk touch the whole stripe; reads to surviving disks still cost 1 I/O.";
   }
 
   // --- RAID 1 write/read demo ---
