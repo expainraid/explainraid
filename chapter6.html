@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 6: Consistency &amp; Integrity</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <b>Ch 6</b> · <a href="glossary.html">Glossary</a></span></span>
+  <nav>
+    <a href="#write-hole">Write Hole</a><a href="#mitigations">Mitigations</a><a href="#bitrot">Bit Rot</a><a href="#scrubbing">Scrubbing</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 6</p>
+  <h1>Consistency &amp; integrity</h1>
+  <p class="lede">Surviving a dead disk is only half the job. A storage array must also survive a <b>sudden power loss mid-write</b> and detect <b>silent data corruption</b> on disks that never report an error.</p>
+</section>
+
+<section id="write-hole" class="level">
+  <h2><span class="tag">6.1</span> The RAID 5/6 write hole</h2>
+  <p>A RAID 5 write updates <b>two separate disks</b> — the data block <code>D0</code> and the parity block <code>P</code> — and disks have no cross-device atomic transaction. If power fails after <code>D0</code> lands on disk 0 but before <code>P</code> lands on disk 3, the stripe is left in an inconsistent state (<code>D0_new</code> paired with <code>P_old</code>).</p>
+  <p>The dangerous part is <i>not</i> that <code>D0</code> was mid-write. The dangerous part is what happens later if a <b>different, healthy disk fails</b> (say disk 1, holding an unrelated, untouched file <code>D1</code>): RAID 5 reconstructs <code>D1 = D0_new ⊕ D2 ⊕ P_old</code> and <b>silently returns corrupted data for an untouched file</b>.</p>
+  <p class="viz-caption"><b>Step through the write hole:</b> start writing <code>D0</code>, hit <b>Cut power mid-write</b> before <code>P</code> lands, then click <b>Fail disk 1</b> to watch untouched <code>D1</code> reconstruct to the wrong byte.</p>
+  <div class="viz" id="writehole-viz"></div>
+</section>
+
+<section id="mitigations" class="level">
+  <h2><span class="tag">6.2</span> Closing the write hole: BBU, journals, PPL &amp; CoW</h2>
+  <p>Closing the write hole requires either making the <code>(D, P)</code> pair atomic across crashes or never overwriting a live stripe in place. Five mechanisms appear in production — and one common one does <i>not</i> actually close the hole:</p>
+  <ul class="facts">
+    <li><b>Write-intent bitmap:</b> records which regions are dirty so Linux <code>md</code> only resyncs active stripes after an unclean reboot — fast, but <b>still vulnerable</b> if a disk fails before that resync finishes.</li>
+    <li><b>Battery-Backed Unit (BBU) / Flash-Backed Write Cache (FBWC):</b> a hardware RAID controller holds dirty writes in non-volatile cache and flushes both <code>D</code> and <code>P</code> after power returns.</li>
+    <li><b>RAID write journal:</b> writes <code>(D_new, P_new)</code> sequentially to a dedicated journal disk/SSD first, then replays any incomplete stripe on boot.</li>
+    <li><b>Partial Parity Log (PPL):</b> before overwriting <code>D0</code>, logs the XOR of the <i>untouched</i> blocks (<code>D1 ⊕ D2</code>) to a small metadata area on disk. If power fails and disk 1 also dies, <code>D1 = PPL ⊕ D2</code> — closing the hole in software with no extra hardware.</li>
+    <li><b>Copy-on-Write (CoW):</b> writes new data and new parity to <i>free space</i> as a brand-new stripe, then atomically flips the filesystem pointer (ZFS RAID-Z, Btrfs) — the old stripe is never torn.</li>
+  </ul>
+  <p class="viz-caption"><b>Select each mechanism</b> to run the exact same power-cut + disk-1-failure sequence and see whether untouched <code>D1 (0x45)</code> survives.</p>
+  <div class="viz" id="mitigation-viz"></div>
+</section>
+
+<section id="bitrot" class="level">
+  <h2><span class="tag">6.3</span> Silent data corruption (bit rot) &amp; checksums</h2>
+  <p>Drives occasionally return the wrong bytes <i>without</i> reporting an I/O error — from media decay ("bit rot"), firmware bugs, controller/cable glitches, or misdirected writes. Classic block-level RAID has <b>no per-block checksums</b>, creating two blind spots:</p>
+  <ul class="facts">
+    <li><b>Normal reads do not verify parity:</b> a healthy RAID 1 or RAID 5 read fetches the target data disk alone and hands corrupted bytes straight to the application.</li>
+    <li><b>Even on a parity check, classic RAID cannot tell who lied:</b> in RAID 1, copy 0 says <code>0x45</code> and copy 1 says <code>0x44</code>; in RAID 5, <code>D0 ⊕ D1 ⊕ D2 ≠ P</code>, but all four disks look equally healthy.</li>
+    <li><b>End-to-end checksums</b> — Cyclic Redundancy Check (CRC) or cryptographic hashes stored per block in filesystems like ZFS and Btrfs, or <b>T10 Protection Information (T10-PI)</b> on enterprise drives — immediately identify which disk returned bad data and <b>self-heal</b> it from the good copy or parity.</li>
+  </ul>
+  <p class="viz-caption"><b>Click any block to silently flip a bit</b>, then press <b>Normal read</b> or <b>Verify / Scrub</b> to compare RAID 1, RAID 5, and Checksummed RAID.</p>
+  <div class="viz" id="bitrot-viz"></div>
+</section>
+
+<section id="scrubbing" class="level">
+  <h2><span class="tag">6.4</span> Scrubbing &amp; latent sector errors (LSEs)</h2>
+  <p>Cold data can sit unread for months while a sector quietly degrades into a <b>Latent Sector Error (LSE)</b>. Nobody notices until a <i>different</i> disk dies and the rebuild reads every sector of the array — turning a survivable single-disk failure into a rebuild URE (Chapter 5.3).</p>
+  <p><b>Scrubbing</b> periodically reads every block of every disk in the background, forcing drives to verify their internal ECC and letting RAID reconstruct and overwrite any unreadable sector while full redundancy is still intact.</p>
+  <p class="viz-caption"><b>Pick a scrub schedule</b> across a 12-month timeline to see whether latent sector errors are caught and healed before a disk failure hits in Month 9.</p>
+  <div class="viz" id="scrub-viz"></div>
+  <div class="aside">
+    <p><b><code>check</code> vs <code>repair</code> scrubs on classic RAID.</b> Linux <code>md</code> exposes two scrub actions: <code>check</code> reads every stripe and increments <code>mismatch_cnt</code> without modifying parity, while <code>repair</code> overwrites parity to match the data disks. On non-checksummed RAID 5, a <code>repair</code> scrub on a silent data-disk bit flip will <b>blindly overwrite good parity with parity computed from the corrupted data</b> — cementing the corruption. Prefer <code>check</code> first, and rely on checksummed filesystems when true self-healing is required.</p>
+  </div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 6 draft · <a href="chapter5.html">← Chapter 5: Failure &amp; Rebuild</a> · <a href="glossary.html">Glossary →</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter6.js"></script>
+</body>
+</html>

@@ -69,11 +69,14 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
   [V] Interactive MTTDL vs rebuild-window curve showing how MTTR and correlated stress collapse theoretical reliability
 
 ## 6. Consistency & Integrity
-- 6.1 The write hole: crash mid-stripe leaves parity inconsistent
-  [V] Power-cut button during a stripe write
-- 6.2 Mitigations: battery/flash-backed cache, journaling, write-intent bitmaps, partial parity logs
-- 6.3 Silent data corruption (bit rot) — RAID detects parity mismatch, but which copy is right?
-- 6.4 Scrubbing: periodic verification
+- 6.1 The RAID 5/6 write hole: how a mid-stripe power cut silently corrupts an unrelated, untouched block on a later failure
+  [V] Interactive power-cut lab: write D0, cut power before P lands, then fail disk 1 to watch untouched D1 reconstruct to garbage
+- 6.2 Closing the write hole: BBU/FBWC, write journals, Partial Parity Logs (PPL), and Copy-on-Write (CoW) — vs write-intent bitmaps
+  [V] Interactive comparison running the same crash + disk-failure sequence through all five approaches
+- 6.3 Silent data corruption (bit rot) & end-to-end checksums: why classic RAID cannot tell which disk lied
+  [V] Interactive "Flip a byte" lab comparing RAID 1, RAID 5, and Checksummed RAID on normal reads vs parity checks
+- 6.4 Scrubbing & latent sector errors (LSEs): catching bad sectors on cold data before a rebuild hits them (`check` vs `repair`)
+  [V] Interactive 12-month timeline comparing No Scrub vs Quarterly vs Monthly vs Weekly scrubbing against a disk failure
 
 ## 7. Implementations
 - 7.1 Hardware RAID controllers vs software RAID (Linux md, Windows Storage Spaces) vs "fake RAID"
