@@ -91,8 +91,8 @@ function qdView(el) {
         .attr("fill", "#fafaf7").attr("stroke", "#e4e2da").attr("rx", 3);
     }
 
-    // Shared real-time scale (180 ms animation per 1 ms simulated) so QD=4 visibly finishes ~3x faster than QD=1.
-    const SCALE = 180;
+    // Shared real-time scale (135 ms animation per 1 ms simulated) so QD=4 visibly finishes ~3x faster than QD=1.
+    const SCALE = 135;
     bars.forEach(b => {
       const y = TOP + b.disk * ROW;
       const fullW = Math.max(4, xScale(b.start + b.dur) - xScale(b.start) - 1);
