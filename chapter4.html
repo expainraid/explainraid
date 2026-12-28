@@ -69,6 +69,9 @@
   <p class="parity-live">Effective IOPS = (n · R) / (r + w · p)    where p = 1 (R0), n (R1), 2 (R10), 4 (R5/R50), 6 (R6/R60)</p>
   <p class="viz-caption"><b>Adjust disk count, drive class, and write percentage</b> to see how quickly a 4× or 6× write penalty erodes IOPS as writes rise.</p>
   <div class="viz" id="iops-viz"></div>
+  <div class="aside">
+    <p><b>Why RAID 50 and RAID 60 match RAID 5 and RAID 6 on small random IOPS.</b> Striping across multiple parity groups does not reduce the write penalty of a small random write: each single-block update still lands in one sub-group and triggers a 4-I/O (RAID 50) or 6-I/O (RAID 60) read-modify-write. With the same total disk count <code>n</code>, aggregate small-random IOPS is identical — RAID 50 and RAID 60 instead trade extra parity disks for smaller rebuild domains, shorter degraded windows, and smaller full-stripe widths.</p>
+  </div>
 </section>
 
 <section id="alignment" class="level">

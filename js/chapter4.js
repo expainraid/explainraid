@@ -421,7 +421,7 @@ function mixedIopsView(el) {
     });
 
     const byName = nm => levels.find(l => l.name.startsWith(nm));
-    const r1 = byName("RAID 1 ("), r10 = byName("RAID 10"), r5 = byName("RAID 5"), r50 = byName("RAID 50"), r6 = byName("RAID 6"), r60 = byName("RAID 60");
+    const r1 = byName("RAID 1 ("), r10 = byName("RAID 10"), r5 = byName("RAID 5"), r6 = byName("RAID 6");
     let detail;
     if (r10.ok && r5.ok && r6.ok) {
       detail = `RAID 10 delivers ${(r10.iops / r5.iops).toFixed(2)}× the IOPS of RAID 5/50 and ${(r10.iops / r6.iops).toFixed(2)}× the IOPS of RAID 6/60.`;
@@ -432,10 +432,7 @@ function mixedIopsView(el) {
     } else {
       detail = `On 2 disks only RAID 0 (${fmt(levels[0].iops)} IOPS) and 2-way RAID 1 (${fmt(r1.iops)} IOPS, 2× write penalty) are possible.`;
     }
-    const nestedNote = (r50.ok || r60.ok)
-      ? `\nRAID 50 (p = 4) and RAID 60 (p = 6) match RAID 5 / RAID 6 on small random IOPS — each random write still triggers one sub-group RMW — while trading extra parity disks for smaller rebuild domains.`
-      : "";
-    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (1 disk = ${fmt(R)} IOPS; % relative to 1 disk):\n${detail}${nestedNote}`);
+    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (1 disk = ${fmt(R)} IOPS; % relative to 1 disk):\n${detail}`);
   }
   render();
 }
