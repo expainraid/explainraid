@@ -470,8 +470,13 @@ function chunkView(el) {
     btns.forEach((b, i) => b.classed("active", sizes[i] === chunkKB));
     svgWrap.html("");
 
-    const rnd = mapReq(64);
+    const rndOne = mapReq(64);
+    const rndReqs = Math.floor(n / rndOne.disks);
+    const rndSegs = rndReqs === n
+      ? Array.from({ length: n }, (_, d) => ({ d, off: d * 64, len: 64, lbl: `R${d} 64K` }))
+      : rndOne.segs.map(s => ({ ...s, lbl: `${s.len}K`, tag: "R0 (16 of 64 KB)" }));
     const seq = mapReq(256);
+    const seqSegs = seq.segs.map(s => ({ ...s, lbl: `${s.len}K` }));
 
     const W = 680, LEFT = 58, RIGHT = 18, ROW = 24, BH = 18, GAP = 28;
     const panelH = 22 + n * ROW + 6;
@@ -482,17 +487,17 @@ function chunkView(el) {
     const panels = [
       {
         y0: 8,
-        title: "Small random I/O (one 64 KB request)",
-        res: rnd,
-        col: rnd.disks === 1 ? "var(--rec)" : "var(--parity)",
-        badge: rnd.disks === 1
-          ? `1/${n} disk busy · ${n}× random concurrency`
-          : `${rnd.disks}/${n} disks busy for 1 request · ${Math.round(n / rnd.disks)}× concurrency`,
+        title: "Small random I/O (64 KB requests)",
+        segs: rndSegs,
+        col: rndReqs === n ? "var(--rec)" : "var(--parity)",
+        badge: rndReqs === n
+          ? `4 reqs in parallel (1 disk/req) · 4× concurrency`
+          : `1 req in flight (4 disks/req) · 1× concurrency`,
       },
       {
         y0: 8 + panelH + GAP,
         title: "Large sequential I/O (one 256 KB stream)",
-        res: seq,
+        segs: seqSegs,
         col: seq.disks === n ? "var(--data)" : "var(--parity)",
         badge: `${seq.disks}/${n} disks streaming · ${seq.disks}× throughput`,
       },
@@ -517,7 +522,7 @@ function chunkView(el) {
         }
       }
 
-      p.res.segs.forEach(s => {
+      p.segs.forEach(s => {
         const y = p.y0 + 22 + s.d * ROW;
         const w = Math.max(3, x(s.off + s.len) - x(s.off) - 1.5);
         svg.append("rect").attr("x", x(s.off) + 0.75).attr("y", y + 1.5)
@@ -525,7 +530,11 @@ function chunkView(el) {
         if (w > 26) {
           svg.append("text").attr("x", x(s.off) + w / 2).attr("y", y + BH / 2 + 3.5)
             .attr("text-anchor", "middle").attr("fill", "#fff").style("font", "10px var(--mono)")
-            .text(`${s.len}K`);
+            .text(w > 44 ? s.lbl : `${s.len}K`);
+        }
+        if (s.tag) {
+          svg.append("text").attr("x", x(s.off + s.len) + 6).attr("y", y + BH / 2 + 3.5)
+            .attr("fill", "var(--muted)").style("font", "10.5px var(--mono)").text(s.tag);
         }
       });
     });
@@ -537,19 +546,19 @@ function chunkView(el) {
         .attr("text-anchor", kb === 0 ? "start" : kb === 256 ? "end" : "middle").text(`${kb} KB`);
     });
 
-    const balanced = rnd.disks === 1 && seq.disks === n;
+    const balanced = rndReqs === n && seq.disks === n;
     status.attr("class", "status " + (balanced ? "ok" : "warn"))
-      .text(`Random: ${rnd.disks} disk(s) · Seq: ${seq.disks}/${n} disks`);
+      .text(`Random: ${rndReqs} req(s) in parallel · Seq: ${seq.disks}/${n} disks`);
 
     let note;
     if (chunkKB === 16) {
-      note = "Too small for 64 KB random I/O: every single random request splits across all 4 disks (4 seeks per request, destroying concurrency), even though sequential streams use all 4 disks.";
+      note = "Too small for 64 KB random I/O: a single request (R0) splits into four 16 KB pieces across all 4 disks, so only 1 request runs at a time (4 seeks per request, R1–R3 must wait), even though sequential streams use all 4 disks.";
     } else if (chunkKB === 64) {
-      note = "Sweet spot for this mix: each 64 KB random request stays on 1 disk (4× concurrency), while a 256 KB sequential stream still engages all 4 disks in parallel (4× throughput).";
+      note = "Sweet spot for this mix: 4 independent 64 KB random requests (R0–R3) run in parallel, one per disk (4× concurrency), while a 256 KB sequential stream still engages all 4 disks (4× throughput).";
     } else if (chunkKB === 128) {
-      note = "Random 64 KB requests stay on 1 disk, but a 256 KB sequential stream only spans 2 of the 4 disks (2× throughput — half the array sits idle).";
+      note = "All 4 random 64 KB requests (R0–R3) still run in parallel on separate disks, but a 256 KB sequential stream only spans 2 of the 4 disks (2× throughput — half the array sits idle).";
     } else {
-      note = "Too large for 256 KB sequential I/O: the entire stream lands on disk 0 while disks 1–3 sit idle (1× throughput). Larger chunks only pay off when sequential streams exceed n × chunk size (here > 1 MB).";
+      note = "All 4 random 64 KB requests (R0–R3) run in parallel, but a 256 KB sequential stream lands entirely on disk 0 while disks 1–3 sit idle (1× throughput). Larger chunks only pay off when sequential streams exceed n × chunk size (here > 1 MB).";
     }
     explain.text(`Chunk size = ${chunkKB} KB on ${n} data disks (full stripe = ${n * chunkKB} KB):\n${note}`);
   }
