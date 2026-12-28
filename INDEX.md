@@ -79,14 +79,32 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
   [V] Interactive 12-month timeline comparing No Scrub vs Quarterly vs Monthly vs Weekly scrubbing against a disk failure
 
 ## 7. Implementations
-- 7.1 Hardware RAID controllers vs software RAID (Linux md, Windows Storage Spaces) vs "fake RAID"
-- 7.2 Integrated volume manager + filesystem: ZFS (RAID-Z, checksums, variable stripe — closes the write hole), Btrfs
-- 7.3 Erasure coding at scale (k+m, distributed storage like Ceph/object stores) as RAID's descendant
-- 7.4 SSDs change the picture: TRIM, write amplification, simultaneous wear-out
+- 7.1 Hardware RAID controllers vs software RAID (Linux md, Windows Storage Spaces) vs motherboard "fake RAID" (controller lock-in, portability, recovery)
+- 7.2 Limits of the 3-layer stack (`Filesystem → LVM → RAID`) — brief bridge pointing to integrated Copy-on-Write (CoW) filesystems (ZFS in Chapters 9–10, Btrfs)
+- 7.3 Erasure coding at scale (`k + m` across servers in Ceph / object storage) as RAID's distributed descendant
+- 7.4 SSDs change the picture: `TRIM`/discard, write amplification, simultaneous wear-out, and how flash shifts the RAID 5/6 vs RAID 10 trade-off
 
-## 8. Choosing a Level (wrap-up)
+## 8. Choosing a Level
 - 8.1 Decision guide by workload (DB, VM host, media archive, home NAS)
 - 8.2 Common misconceptions checklist
+
+## 9. From RAID to ZFS
+- 9.1 What RAID issues ZFS solves (and why block-layer RAID couldn't): the 3-layer blindness problem (write hole, blind parity checks, rebuilding empty space, alignment bugs)
+  [V] Side-by-side interactive comparison (Classic 3-layer stack vs ZFS unified pool) under power cut, silent bit flip, and disk failure
+- 9.2 ZFS concepts mapped to RAID (familiar vs new): vdevs (`mirror`, `raidz1/2/3`) and zpool striping vs datasets/ZVOLs, Copy-on-Write (CoW), Merkle-tree checksums, dynamic stripes, and allocated-only resilvering
+  [V] Interactive concept mapper: click a classic RAID concept (`RAID 10`, `RAID 50`, `Partition`, `Rebuild`, `BBU`) to highlight its ZFS counterpart on a live zpool diagram
+- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z: how self-contained full-stripe writes eliminate RMW and the write hole — and the trade-offs (small-block padding overhead, ~1-disk random IOPS per RAID-Z vdev)
+  [V] Interactive block-writer comparing 4 KB / 16 KB / 128 KB writes on 5-disk RAID 5 vs 5-disk RAID-Z1
+
+## 10. ZFS Deep Dive
+- 10.1 Pool topology & vdev design rules: why losing any single vdev loses the entire zpool; mirrors vs RAID-Z1/Z2/Z3; random IOPS scaling by vdev count; expanding pools (adding vdevs vs RAID-Z expansion)
+  [V] Interactive zpool topology builder comparing usable capacity, fault tolerance, random IOPS, and failure domains
+- 10.2 CoW, Merkle trees, snapshots & clones: atomic uberblock commits, zero-cost snapshots, instant clones, and why CoW pools slow down past ~80% full (fragmentation / free-space allocation)
+  [V] Interactive Merkle-tree CoW lab: edit a leaf block and watch new data + parent hashes + uberblock commit while a snapshot pins the old tree
+- 10.3 Caching & write pipeline (ARC, L2ARC, ZIL, SLOG): RAM ARC + flash L2ARC read path; async writes batched into Transaction Groups (TXGs) vs sync writes (`fsync`) logged to ZIL / SLOG (and why SLOG is not a general write cache)
+  [V] Interactive I/O flow diagram toggling Async vs Sync writes (with/without SLOG) and Read hits vs misses
+- 10.4 Tuning & operational pitfalls (`ashift`, `recordsize`, compression, resilvering & scrubs): permanent `ashift` alignment, matching `recordsize` to workload (DB vs media), why LZ4/ZSTD compression often speeds up I/O, and self-healing scrubs
+  [V] Interactive `recordsize × ashift × compression` space-efficiency and padding calculator
 
 ## Glossary (`glossary.html`)
 - Alphabetical reference of all storage, RAID, and reliability acronyms introduced across chapters, with cross-links to their first appearance.
