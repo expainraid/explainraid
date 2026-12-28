@@ -382,10 +382,17 @@ function mixedIopsView(el) {
       { name: "RAID 6", pen: 6, col: "var(--q)", ok: n >= 4, req: "needs ≥ 4 disks" },
     ].map(l => ({ ...l, iops: l.ok ? raw / (r + w * l.pen) : null }));
 
-    const W = 680, LEFT = 122, RIGHT = 110, TOP = 10, ROW = 34, BH = 20;
+    const W = 680, LEFT = 122, RIGHT = 148, TOP = 20, ROW = 34, BH = 20;
     const H = TOP + levels.length * ROW + 10;
     const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
     const x = d3.scaleLinear().domain([0, raw]).range([LEFT, W - RIGHT]);
+
+    // 1-disk (100%) reference line
+    const x1 = x(R);
+    svg.append("line").attr("x1", x1).attr("x2", x1).attr("y1", TOP - 4).attr("y2", H - 6)
+      .attr("stroke", "var(--muted)").attr("stroke-dasharray", "3 3").attr("opacity", 0.55);
+    svg.append("text").attr("x", x1).attr("y", 11).attr("text-anchor", "middle")
+      .style("font", "10.5px var(--mono)").attr("fill", "var(--muted)").text("1 disk (100%)");
 
     levels.forEach((l, i) => {
       const y = TOP + i * ROW;
@@ -398,7 +405,7 @@ function mixedIopsView(el) {
       }
       svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", Math.max(2, x(l.iops) - LEFT))
         .attr("height", BH).attr("rx", 3).attr("fill", l.col);
-      const pct = Math.round(100 * l.iops / raw);
+      const pct = Math.round(100 * l.iops / R);
       svg.append("text").attr("x", x(l.iops) + 8).attr("y", y + 14).style("font", "11.5px var(--mono)").attr("fill", "var(--ink)")
         .text(`${fmt(l.iops)} IOPS (${pct}%)`);
     });
@@ -415,7 +422,7 @@ function mixedIopsView(el) {
     } else {
       detail = `On 2 disks only RAID 0 (${fmt(levels[0].iops)} IOPS) and 2-way RAID 1 (${fmt(r1.iops)} IOPS, 2× write penalty) are possible.`;
     }
-    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (raw ${fmt(raw)} IOPS):\n${detail}`);
+    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (1 disk = ${fmt(R)} IOPS; % relative to 1 disk):\n${detail}`);
   }
   render();
 }
