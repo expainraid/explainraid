@@ -45,12 +45,16 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
 - 3.3 Generalizing: "RAID as a tree of operators"
 
 ## 4. Performance Model
-- 4.1 Sequential vs random I/O; throughput vs IOPS vs latency
-- 4.2 Read performance per level (and degraded-mode reads)
-- 4.3 The write penalty: read-modify-write vs full-stripe write
-  [V] Step-through of a small write on RAID 5: read old data, read old parity, write both (4 I/Os)
-- 4.4 Write penalty table (0:1, 1:2, 5:4, 6:6) and computing effective IOPS
+- 4.1 Sequential vs random I/O; throughput vs IOPS vs latency; queue depth & tail latency ("slowest disk wins")
+  [V] Interactive QD=1 vs QD=4 vs parallel-write latency timeline
+- 4.2 Sequential throughput vs random read IOPS per level (and degraded-mode reads)
+  [V] Live optimal vs degraded bar chart separating data-disk throughput from all-disk random reads
+- 4.3 The three write paths: Read-Modify-Write vs Reconstruct-Write vs Full-Stripe Write (+ write-back cache coalescing)
+  [V] Click 1–4 data blocks on a 5-disk RAID 5 stripe to compare RMW, RCW, and Full-Stripe I/O cost
+- 4.4 Mixed-workload effective IOPS (`n·R / (r + w·penalty)`)
+  [V] Interactive calculator with disk count, drive type (HDD/SSD/NVMe), and read/write mix slider
 - 4.5 Chunk size and alignment: choosing stripe size for the workload; misalignment cost
+  [V] Interactive aligned vs misaligned write crossing chunk/stripe boundaries on RAID 5
 
 ## 5. Failure, Degradation, Rebuild
 - 5.1 States: optimal → degraded → rebuilding → optimal (or failed)

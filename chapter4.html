@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 4: Performance Model</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <b>Ch 4</b></span></span>
+  <nav>
+    <a href="#io-basics">QD &amp; Latency</a><a href="#reads">Reads</a><a href="#write-paths">Writes</a>
+    <a href="#mixed-iops">Mixed IOPS</a><a href="#alignment">Alignment</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 4</p>
+  <h1>Performance model</h1>
+  <p class="lede">RAID does not make a single disk faster — it lets you trade <b>concurrency</b>, <b>extra disk I/Os</b>, and <b>alignment</b>. Predicting real array speed takes four simple formulas and one rule about queue depth.</p>
+</section>
+
+<section id="io-basics" class="level">
+  <h2><span class="tag">4.1</span> Throughput, IOPS, queue depth, and tail latency</h2>
+  <p>Three metrics describe storage speed, and RAID affects each differently:</p>
+  <ul class="facts">
+    <li><b>Throughput (MB/s):</b> bulk sequential transfer rate. Scales with the number of <i>data</i> disks active in a stripe.</li>
+    <li><b>IOPS (ops/s):</b> small random operations per second. Scales with disks <b>only when queue depth ≥ <i>n</i></b> — a single-threaded loop (QD = 1) keeps <i>n − 1</i> disks idle and gets <code>1×</code> IOPS regardless of RAID level.</li>
+    <li><b>Latency (ms):</b> time for one operation. Striping does not cut single-request latency; parallel writes (mirrors or full stripes) actually <b>increase</b> tail latency because completion waits for the <b>slowest</b> disk (<code>max(t₀, …, tₖ₋₁)</code>).</li>
+  </ul>
+  <p class="viz-caption"><b>Switch modes</b> and run a batch of 8 random requests across 4 disks to see why QD = 1 wastes parallelism and why parallel writes wait for the slowest disk.</p>
+  <div class="viz" id="qd-viz"></div>
+</section>
+
+<section id="reads" class="level">
+  <h2><span class="tag">4.2</span> Sequential throughput vs random read IOPS (and degraded reads)</h2>
+  <p>Developers routinely conflate sequential throughput with random read IOPS. They scale differently:</p>
+  <ul class="facts">
+    <li><b>Sequential read throughput:</b> parity blocks carry no user data, so RAID 5 streams at <code>(n − 1)·T</code> and RAID 6 at <code>(n − 2)·T</code> (where <code>T</code> is one disk's sequential rate).</li>
+    <li><b>Random read IOPS (optimal):</b> parity rotates across all disks, so every disk serves data blocks on different stripes — random reads scale to <code>n·R</code> across RAID 0, 1, 5, 6, and 10.</li>
+    <li><b>Degraded reads (1 disk failed):</b> on RAID 5, <code>(n − 1)/n</code> of reads hit a healthy disk (1 I/O) and <code>1/n</code> hit the failed disk (<code>n − 1</code> I/Os). Average I/Os per read becomes <code>2(n − 1)/n</code> across <code>n − 1</code> survivors — cutting random read IOPS to exactly <code>(n/2)·R</code>, <b>half</b> of optimal regardless of <i>n</i>.</li>
+  </ul>
+  <p class="viz-caption"><b>Toggle Optimal vs 1 Disk Failed</b> and adjust disk count <i>n</i> to compare sequential throughput against random read IOPS.</p>
+  <div class="viz" id="read-viz"></div>
+</section>
+
+<section id="write-paths" class="level">
+  <h2><span class="tag">4.3</span> Three write paths: RMW, Reconstruct-Write, Full-Stripe</h2>
+  <p>Chapter 2 showed the 4-I/O <b>read-modify-write (RMW)</b> for a 1-block update on RAID 5. Real controllers and Linux <code>md</code> choose among <b>three</b> write paths depending on how many blocks of a stripe are being updated:</p>
+  <ul class="facts">
+    <li><b>Read-Modify-Write (RMW):</b> when updating <i>k</i> blocks (less than half the stripe), read the <i>k</i> old data blocks + old P, then write them back: <code>2k + 2</code> I/Os (4 I/Os for <i>k</i> = 1).</li>
+    <li><b>Reconstruct-Write (RCW):</b> when updating <b>more than half</b> the stripe, it is cheaper to read the <code>(n − 1 − k)</code> <i>untouched</i> data blocks, compute new P from scratch, and write the <i>k</i> new blocks + P: always <code>n</code> I/Os total.</li>
+    <li><b>Full-Stripe Write:</b> when all <code>n − 1</code> data blocks are overwritten, <b>zero reads</b> are needed: <code>n</code> writes for <code>n − 1</code> logical blocks (effective penalty <code>n / (n − 1)</code>, e.g. <code>1.25×</code> on 5 disks).</li>
+  </ul>
+  <p class="viz-caption"><b>Click 1 to 4 data blocks</b> in this 5-disk RAID 5 stripe to mark them for update, and compare RMW vs Reconstruct-Write vs Full-Stripe I/O cost.</p>
+  <div class="viz" id="wpath-viz"></div>
+  <div class="aside">
+    <p><b>Why write-back caches matter so much.</b> A controller or OS write-back cache buffers bursty small writes in RAM and <b>coalesces</b> adjacent writes into full-stripe writes before flushing to disk — turning a 4× (RAID 5) or 6× (RAID 6) penalty into ~1.2×. The catch is power loss while dirty data sits in RAM, which Chapter 6 addresses with battery/flash-backed caches and journals.</p>
+  </div>
+</section>
+
+<section id="mixed-iops" class="level">
+  <h2><span class="tag">4.4</span> Mixed-workload effective IOPS</h2>
+  <p>Real workloads mix reads and writes (for example 70% reads / 30% writes on an OLTP database). If a fraction <code>r</code> of requests are reads and <code>w = 1 − r</code> are small random writes with penalty <code>p</code>, the average physical I/Os per logical request is <code>r + w·p</code>, giving:</p>
+  <p class="parity-live">Effective IOPS = (n · R) / (r + w · p)    where p = 1 (R0), 2 (R1/R10), 4 (R5), 6 (R6)</p>
+  <p class="viz-caption"><b>Adjust disk count, drive class, and write percentage</b> to see how quickly a 4× or 6× write penalty erodes IOPS as writes rise.</p>
+  <div class="viz" id="iops-viz"></div>
+</section>
+
+<section id="alignment" class="level">
+  <h2><span class="tag">4.5</span> Chunk size and stripe alignment</h2>
+  <p>Choosing a chunk size is a trade-off between <b>small random I/O</b> (larger chunks keep each random request on a single disk, maximizing concurrency across independent requests) and <b>large sequential I/O</b> (smaller chunks spread a single stream across more disks). Typical defaults are <b>64 KB – 256 KB</b>.</p>
+  <p><b>Misalignment</b> happens when a partition table or filesystem starts at an offset that is not a multiple of the stripe unit (for example starting at sector 63 = 31.5 KB, or an LVM header offset). A single aligned 64 KB write touches <b>1 chunk</b>; shift it by +32 KB and the exact same write straddles <b>2 chunks</b> — or across a stripe boundary, <b>2 separate stripes</b>, doubling the physical I/Os.</p>
+  <p class="viz-caption"><b>Drag the write offset</b> (or click a preset) to move a 64 KB write across a 4-disk RAID 5 array (64 KB chunks) and watch physical I/Os double when it crosses a chunk or stripe boundary.</p>
+  <div class="viz" id="align-viz"></div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 4 draft · <a href="chapter3.html">← Chapter 3: Nested levels</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter4.js"></script>
+</body>
+</html>

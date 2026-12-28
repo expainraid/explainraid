@@ -1,0 +1,488 @@
+// --- 4.1 Queue Depth & Tail Latency timeline ---
+function qdView(el) {
+  let mode = "qd1"; // "qd1" | "qd4" | "pwrite"
+  let seed = 19;
+  const rand = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 16) / 32768; };
+  // Realistic HDD-like random latencies in ms (mostly 5–9 ms with occasional 11–14 ms tail)
+  const sampleLat = () => +(4.5 + rand() * 4.5 + (rand() > 0.78 ? rand() * 5.5 : 0)).toFixed(1);
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const modes = [
+    ["qd1", "QD = 1 (serial)"],
+    ["qd4", "QD = 4 (concurrent)"],
+    ["pwrite", "Parallel write (wait slowest)"],
+  ];
+  const btns = modes.map(([k, lbl]) =>
+    bar.append("button").text(lbl).on("click", () => { mode = k; render(); })
+  );
+  bar.append("button").text("Re-sample latencies").on("click", () => { genBatch(); render(); });
+  const status = bar.append("span").attr("class", "status");
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+
+  const n = 4, numOps = 8;
+  let ops = [];
+  function genBatch() {
+    ops = Array.from({ length: numOps }, (_, i) => ({
+      id: i,
+      disk: i % n,
+      lat: sampleLat(),
+      // For parallel write: 4 disk latencies per logical write (show 2 writes)
+      lats: Array.from({ length: n }, () => sampleLat()),
+    }));
+  }
+
+  function render() {
+    btns.forEach((b, i) => b.classed("active", modes[i][0] === mode));
+    svgWrap.html("");
+
+    // Schedule bars: { disk, start, dur, label, slow }
+    const bars = [];
+    let totalMs = 0, logicalDone = 0;
+
+    if (mode === "qd1") {
+      let t = 0;
+      ops.forEach(op => {
+        bars.push({ disk: op.disk, start: t, dur: op.lat, label: `op${op.id}`, slow: false });
+        t += op.lat;
+      });
+      totalMs = t; logicalDone = numOps;
+    } else if (mode === "qd4") {
+      const diskEnd = new Array(n).fill(0);
+      ops.forEach(op => {
+        const s = diskEnd[op.disk];
+        bars.push({ disk: op.disk, start: s, dur: op.lat, label: `op${op.id}`, slow: false });
+        diskEnd[op.disk] = s + op.lat;
+      });
+      totalMs = Math.max(...diskEnd); logicalDone = numOps;
+    } else {
+      // 3 sequential parallel writes (e.g. 4-way mirror or full-stripe write)
+      let t = 0;
+      for (let w = 0; w < 3; w++) {
+        const lats = ops[w].lats;
+        const mx = Math.max(...lats);
+        for (let d = 0; d < n; d++) {
+          bars.push({ disk: d, start: t, dur: lats[d], label: `W${w} (${lats[d]}ms)`, slow: lats[d] === mx });
+        }
+        t += mx;
+      }
+      totalMs = t; logicalDone = 3;
+    }
+
+    const W = 680, H = 185, LEFT = 58, RIGHT = 22, TOP = 18, ROW = 34, BH = 24;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+    const xScale = d3.scaleLinear().domain([0, Math.max(totalMs * 1.05, 25)]).range([LEFT, W - RIGHT]);
+
+    // Gridlines
+    xScale.ticks(6).forEach(tk => {
+      svg.append("line").attr("x1", xScale(tk)).attr("y1", TOP).attr("x2", xScale(tk)).attr("y2", TOP + n * ROW)
+        .attr("stroke", "#ecebe5");
+      svg.append("text").attr("class", "stripe-label").attr("x", xScale(tk)).attr("y", TOP + n * ROW + 16)
+        .attr("text-anchor", "middle").text(`${tk} ms`);
+    });
+
+    for (let d = 0; d < n; d++) {
+      const y = TOP + d * ROW;
+      svg.append("text").attr("class", "disk-label").attr("x", LEFT - 8).attr("y", y + BH / 2 + 4)
+        .attr("text-anchor", "end").text(`disk ${d}`);
+      svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", W - LEFT - RIGHT).attr("height", BH)
+        .attr("fill", "#fafaf7").attr("stroke", "#e4e2da").attr("rx", 3);
+    }
+
+    bars.forEach(b => {
+      const y = TOP + b.disk * ROW;
+      const g = svg.append("g");
+      g.append("rect").attr("x", xScale(b.start)).attr("y", y + 1)
+        .attr("width", Math.max(4, xScale(b.start + b.dur) - xScale(b.start) - 1)).attr("height", BH - 2).attr("rx", 3)
+        .attr("fill", b.slow ? "var(--parity)" : "var(--data)");
+      const bw = xScale(b.start + b.dur) - xScale(b.start);
+      if (bw > 34) {
+        g.append("text").attr("x", xScale(b.start) + bw / 2).attr("y", y + BH / 2 + 4)
+          .attr("text-anchor", "middle").attr("fill", "#fff").style("font", "10.5px var(--mono)").text(b.label);
+      }
+    });
+
+    // Total elapsed line
+    svg.append("line").attr("x1", xScale(totalMs)).attr("y1", TOP - 4).attr("x2", xScale(totalMs)).attr("y2", TOP + n * ROW + 2)
+      .attr("stroke", "var(--ink)").attr("stroke-width", 1.5).attr("stroke-dasharray", "3 2");
+
+    const effIops = Math.round((logicalDone / totalMs) * 1000);
+    status.attr("class", "status " + (mode === "qd4" ? "ok" : "warn"))
+      .text(`${totalMs.toFixed(1)} ms · ~${effIops} IOPS`);
+
+    if (mode === "qd1") {
+      explain.text(`8 random ops at QD = 1 finished in ${totalMs.toFixed(1)} ms (~${effIops} IOPS).\n` +
+        `3 of the 4 disks sit idle at every instant: striping cannot speed up a single-threaded request loop.`);
+    } else if (mode === "qd4") {
+      const serialMs = ops.reduce((a, o) => a + o.lat, 0);
+      explain.text(`Same 8 ops at QD = 4 finished in ${totalMs.toFixed(1)} ms (~${effIops} IOPS) — ${(serialMs / totalMs).toFixed(2)}× faster than QD = 1.\n` +
+        `Concurrency keeps all 4 disks busy simultaneously.`);
+    } else {
+      const avgOne = ops.slice(0, 3).flatMap(o => o.lats).reduce((a, v) => a + v, 0) / (3 * n);
+      const avgMax = totalMs / 3;
+      explain.text(`3 parallel writes took ${totalMs.toFixed(1)} ms (avg ${avgMax.toFixed(1)} ms/write vs ${avgOne.toFixed(1)} ms single-disk mean).\n` +
+        `Orange bars mark the slowest disk in each write: every write waits for max(t₀…t₃).`);
+    }
+  }
+  genBatch();
+  render();
+}
+
+// --- 4.2 Sequential throughput vs Random read IOPS (optimal vs 1 disk failed) ---
+function readView(el) {
+  let n = 6, degraded = false;
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const bOpt = bar.append("button").text("Optimal").on("click", () => { degraded = false; render(); });
+  const bDeg = bar.append("button").text("1 disk failed (degraded)").on("click", () => { degraded = true; render(); });
+  const nWrap = bar.append("label").attr("class", "inline-ctl").text("Disks ");
+  const nIn = nWrap.append("input").attr("type", "range").attr("min", 4).attr("max", 12).attr("step", 2).property("value", n)
+    .on("input", function () { n = +this.value; render(); });
+  const nOut = nWrap.append("output").style("margin-left", "6px").text(n);
+
+  const legend = root.append("div").attr("class", "legend");
+  legend.selectAll("span").data([["data", "sequential read throughput (×T)"], ["rec", "random read IOPS (×R)"]]).join("span")
+    .html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
+
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render() {
+    bOpt.classed("active", !degraded);
+    bDeg.classed("active", degraded);
+    nOut.text(n);
+    svgWrap.html("");
+
+    const rows = [
+      {
+        name: "RAID 0",
+        seq: degraded ? 0 : n,
+        rnd: degraded ? 0 : n,
+        note: degraded ? "failed" : "",
+      },
+      {
+        name: "RAID 1 (n-way)",
+        seq: 1, // single stream from 1 copy (some drivers stripe reads, idealized single-stream = 1·T)
+        rnd: degraded ? n - 1 : n,
+      },
+      {
+        name: "RAID 10",
+        seq: degraded ? (n / 2) : (n / 2), // n/2 data stripes; or up to n if striped across mirrors
+        rnd: degraded ? n - 1 : n,
+      },
+      {
+        name: "RAID 5",
+        seq: n - 1, // surviving n-1 disks still stream (n-1) data blocks per stripe via XOR
+        rnd: degraded ? n / 2 : n,
+      },
+      {
+        name: "RAID 6",
+        seq: n - 2,
+        rnd: degraded ? (n * (n - 1)) / (2 * n - 3) : n,
+      },
+    ];
+
+    const W = 680, LEFT = 118, RIGHT = 64, TOP = 10, ROW = 42, BH = 13;
+    const H = TOP + rows.length * ROW + 12;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+    const x = d3.scaleLinear().domain([0, n]).range([LEFT, W - RIGHT]);
+
+    rows.forEach((r, i) => {
+      const y = TOP + i * ROW;
+      svg.append("text").attr("class", "disk-label").attr("x", LEFT - 10).attr("y", y + 18)
+        .attr("text-anchor", "end").text(r.name);
+      if (r.note === "failed") {
+        svg.append("text").attr("x", LEFT).attr("y", y + 18).attr("fill", "var(--fail)")
+          .style("font", "600 12px var(--mono)").text("DATA LOST (no redundancy)");
+        return;
+      }
+      // Seq bar
+      svg.append("rect").attr("x", LEFT).attr("y", y + 2).attr("width", Math.max(2, x(r.seq) - LEFT))
+        .attr("height", BH).attr("rx", 2).attr("fill", "var(--data)");
+      svg.append("text").attr("x", x(r.seq) + 6).attr("y", y + 12).style("font", "11px var(--mono)").attr("fill", "var(--ink)")
+        .text(`${+r.seq.toFixed(2)}·T`);
+      // Random bar
+      svg.append("rect").attr("x", LEFT).attr("y", y + 18).attr("width", Math.max(2, x(r.rnd) - LEFT))
+        .attr("height", BH).attr("rx", 2).attr("fill", "var(--rec)");
+      svg.append("text").attr("x", x(r.rnd) + 6).attr("y", y + 28).style("font", "11px var(--mono)").attr("fill", "var(--ink)")
+        .text(`${+r.rnd.toFixed(2)}·R`);
+    });
+
+    if (!degraded) {
+      explain.text(`Optimal (${n} disks): random read IOPS reaches ${n}·R on every level, while sequential throughput scales with data disks\n` +
+        `— ${n - 1}·T on RAID 5 and ${n - 2}·T on RAID 6 because parity blocks carry no user data.`);
+    } else {
+      const r6Deg = +((n * (n - 1)) / (2 * n - 3)).toFixed(2);
+      explain.text(`Degraded (1 of ${n} disks failed): RAID 10 loses only 1/${n} of random read IOPS (${n - 1}·R).\n` +
+        `RAID 5 drops to exactly ${n / 2}·R (50% of optimal, for any n) because reads to the failed disk cost ${n - 1} I/Os; RAID 6 drops to ${r6Deg}·R.`);
+    }
+  }
+  render();
+}
+
+// --- 4.3 Three write paths: RMW vs Reconstruct-Write vs Full-Stripe ---
+function writePathsView(el) {
+  const n = 5, nData = 4; // D0..D3 + P
+  const dirty = new Set([1]); // start with 1 block modified (RMW)
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const presets = [
+    ["1 block (RMW)", [1]],
+    ["2 blocks (RCW)", [0, 1]],
+    ["3 blocks (RCW)", [0, 1, 2]],
+    ["4 blocks (Full stripe)", [0, 1, 2, 3]],
+  ];
+  const pBtns = presets.map(([lbl, arr]) =>
+    bar.append("button").text(lbl).on("click", () => { dirty.clear(); arr.forEach(i => dirty.add(i)); render(); })
+  );
+  const status = bar.append("span").attr("class", "status");
+  const legend = root.append("div").attr("class", "legend");
+  legend.selectAll("span").data([
+    ["data", "data block (click to toggle update)"],
+    ["parity", "parity P"],
+    ["rec", "extra READ needed"],
+  ]).join("span").html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
+
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render() {
+    const k = dirty.size;
+    pBtns.forEach((b, i) => b.classed("active", presets[i][1].length === k && presets[i][1].every(d => dirty.has(d))));
+    svgWrap.html("");
+
+    // Compute best path
+    const rmwIO = k === 0 ? 0 : 2 * k + 2;
+    const rcwReads = nData - k;
+    const rcwIO = k === 0 ? 0 : rcwReads + (k + 1); // always n
+    const path = k === 0 ? "none" : k === nData ? "full" : rcwIO < rmwIO ? "rcw" : "rmw";
+
+    const CW = 104, GAP = 14, CH = 40, W = n * CW + (n - 1) * GAP + 12, H = 106;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    for (let d = 0; d < n; d++) {
+      const x = 6 + d * (CW + GAP);
+      const isP = d === nData, isDirty = dirty.has(d);
+      svg.append("text").attr("class", "disk-label").attr("x", x + CW / 2).attr("y", 14)
+        .attr("text-anchor", "middle").text(`disk ${d}`);
+
+      let opTag = "", stroke = "none", opacity = 1;
+      if (path === "rmw") {
+        if (isDirty || isP) { opTag = "READ + WRITE"; stroke = "var(--ink)"; }
+        else { opTag = "untouched"; opacity = 0.35; }
+      } else if (path === "rcw") {
+        if (isDirty || isP) { opTag = "WRITE"; stroke = "var(--ink)"; }
+        else { opTag = "READ"; stroke = "var(--rec)"; }
+      } else if (path === "full") {
+        opTag = "WRITE"; stroke = "var(--ink)";
+      }
+
+      const g = svg.append("g").attr("class", "cell" + (!isP ? " selectable" : ""))
+        .attr("transform", `translate(${x},22)`)
+        .on("click", () => {
+          if (isP) return;
+          if (dirty.has(d)) { if (dirty.size > 1) dirty.delete(d); } else dirty.add(d);
+          render();
+        });
+      g.append("rect").attr("width", CW).attr("height", CH)
+        .attr("fill", isP ? "var(--parity)" : "var(--data)").attr("opacity", opacity)
+        .attr("stroke", stroke).attr("stroke-width", stroke === "none" ? 0 : 2.5);
+      g.append("text").attr("x", CW / 2).attr("y", 17).text(isP ? "P" : `D${d}`);
+      g.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 31)
+        .text(isP ? (k ? "new P" : "parity") : isDirty ? "updating" : "unchanged");
+
+      svg.append("text").attr("class", "stripe-label").attr("x", x + CW / 2).attr("y", 82)
+        .attr("text-anchor", "middle")
+        .attr("fill", opTag === "READ" ? "var(--rec)" : opTag.includes("WRITE") ? "var(--ink)" : "var(--muted)")
+        .style("font-weight", opTag === "untouched" ? "400" : "600")
+        .text(opTag);
+    }
+
+    const bestIO = path === "rmw" ? rmwIO : rcwIO;
+    const effPen = +(bestIO / k).toFixed(2);
+    status.attr("class", "status " + (path === "full" ? "ok" : "warn"))
+      .text(`${path.toUpperCase()} · ${bestIO} I/Os (${effPen}×/block)`);
+
+    if (path === "rmw") {
+      explain.text(`Updating 1 block: RMW costs 4 I/Os (read old D + old P, write new D + new P) vs RCW's ${rcwIO} I/Os (read 3 untouched blocks + write 2).\n` +
+        `Controller chooses RMW → 4.0× write penalty.`);
+    } else if (path === "rcw") {
+      explain.text(`Updating ${k} of ${nData} blocks: RMW would cost ${rmwIO} I/Os, whereas Reconstruct-Write costs only ${rcwIO} I/Os\n` +
+        `(read ${rcwReads} untouched data block(s) in green, compute P from scratch, write ${k} data + P) → ${effPen}× per logical block.`);
+    } else {
+      explain.text(`Updating all ${nData} data blocks: Full-Stripe Write needs 0 reads and ${n} parallel writes (P computed from new data alone).\n` +
+        `Effective write penalty drops from 4.0× down to ${effPen}× (${n} physical I/Os / ${nData} logical writes).`);
+    }
+  }
+  render();
+}
+
+// --- 4.4 Mixed-workload effective IOPS calculator ---
+function mixedIopsView(el) {
+  let n = 8, R = 150, writePct = 30;
+  const root = d3.select(el);
+  const ctl = root.append("div").attr("class", "tree-controls");
+
+  // Disks slider
+  const dGrp = ctl.append("span").attr("class", "tree-lvl");
+  dGrp.append("span").attr("class", "lvl-tag").text("Disks");
+  const nIn = dGrp.append("input").attr("type", "range").attr("min", 4).attr("max", 12).attr("step", 2).property("value", n)
+    .style("width", "90px").on("input", function () { n = +this.value; render(); });
+  const nOut = dGrp.append("span").style("font-weight", "600").text(n);
+
+  // Drive preset
+  const rGrp = ctl.append("span").attr("class", "tree-lvl");
+  rGrp.append("span").attr("class", "lvl-tag").text("Drive");
+  const rSel = rGrp.append("select").on("change", function () { R = +this.value; render(); });
+  [
+    [150, "HDD (150 IOPS)"],
+    [5000, "SATA SSD (5k)"],
+    [50000, "NVMe (50k)"],
+  ].forEach(([v, lbl]) => rSel.append("option").attr("value", v).property("selected", v === R).text(lbl));
+
+  // Write % slider
+  const wGrp = ctl.append("span").attr("class", "tree-lvl");
+  wGrp.append("span").attr("class", "lvl-tag").text("Writes");
+  const wIn = wGrp.append("input").attr("type", "range").attr("min", 0).attr("max", 100).attr("step", 5).property("value", writePct)
+    .style("width", "110px").on("input", function () { writePct = +this.value; render(); });
+  const wOut = wGrp.append("span").style("font-weight", "600").text(`${writePct}%`);
+
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+  const fmt = v => v >= 10000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v).toLocaleString("en-US");
+
+  function render() {
+    nOut.text(n);
+    wOut.text(`${writePct}% (R ${100 - writePct}%)`);
+    svgWrap.html("");
+
+    const w = writePct / 100, r = 1 - w;
+    const raw = n * R;
+    const levels = [
+      { name: "RAID 0", pen: 1, col: "var(--data)" },
+      { name: "RAID 10", pen: 2, col: "var(--rec)" },
+      { name: "RAID 5", pen: 4, col: "var(--parity)" },
+      { name: "RAID 6", pen: 6, col: "var(--q)" },
+      { name: `RAID 1 (${n}-way)`, pen: n, col: "var(--mirror)" },
+    ].map(l => ({ ...l, iops: raw / (r + w * l.pen) }));
+
+    const W = 680, LEFT = 122, RIGHT = 110, TOP = 10, ROW = 34, BH = 20;
+    const H = TOP + levels.length * ROW + 10;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+    const x = d3.scaleLinear().domain([0, raw]).range([LEFT, W - RIGHT]);
+
+    levels.forEach((l, i) => {
+      const y = TOP + i * ROW;
+      svg.append("text").attr("class", "disk-label").attr("x", LEFT - 10).attr("y", y + 14)
+        .attr("text-anchor", "end").text(l.name);
+      svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", Math.max(2, x(l.iops) - LEFT))
+        .attr("height", BH).attr("rx", 3).attr("fill", l.col);
+      const pct = Math.round(100 * l.iops / raw);
+      svg.append("text").attr("x", x(l.iops) + 8).attr("y", y + 14).style("font", "11.5px var(--mono)").attr("fill", "var(--ink)")
+        .text(`${fmt(l.iops)} IOPS (${pct}%)`);
+    });
+
+    const r10 = levels[1].iops, r5 = levels[2].iops, r6 = levels[3].iops;
+    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (raw ${fmt(raw)} IOPS):\n` +
+      `RAID 10 delivers ${(r10 / r5).toFixed(2)}× the IOPS of RAID 5 and ${(r10 / r6).toFixed(2)}× the IOPS of RAID 6.`);
+  }
+  render();
+}
+
+// --- 4.5 Chunk size and stripe alignment ---
+function alignView(el) {
+  const chunkKB = 64, nData = 3, writeKB = 64; // 4-disk RAID 5: 3 data chunks = 192 KB per stripe
+  let offsetKB = 0; // 0 .. 256 KB in 16 KB steps
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const presets = [
+    ["Aligned (0 KB)", 0],
+    ["Misaligned (+32 KB)", 32],
+    ["Cross-stripe (+160 KB)", 160],
+  ];
+  const pBtns = presets.map(([lbl, off]) =>
+    bar.append("button").text(lbl).on("click", () => { offsetKB = off; render(); })
+  );
+  const status = bar.append("span").attr("class", "status");
+
+  const ctl = root.append("div").attr("class", "tree-controls");
+  ctl.append("span").text("Write start offset:");
+  const offIn = ctl.append("input").attr("type", "range").attr("min", 0).attr("max", 256).attr("step", 16)
+    .style("flex", "1").style("min-width", "160px").on("input", function () { offsetKB = +this.value; render(); });
+  const offOut = ctl.append("span").style("font-weight", "600");
+
+  const svgWrap = root.append("div");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render() {
+    pBtns.forEach((b, i) => b.classed("active", presets[i][1] === offsetKB));
+    offIn.property("value", offsetKB);
+    offOut.text(`${offsetKB} – ${offsetKB + writeKB} KB`);
+    svgWrap.html("");
+
+    // Logical address bar: 2 stripes × 3 chunks × 64 KB = 384 KB
+    const totalKB = 384;
+    const W = 680, H = 138, LEFT = 18, RIGHT = 18;
+    const x = d3.scaleLinear().domain([0, totalKB]).range([LEFT, W - RIGHT]);
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    // Stripe headers
+    for (let s = 0; s < 2; s++) {
+      const x0 = x(s * 192), x1 = x((s + 1) * 192);
+      svg.append("rect").attr("x", x0 + 1).attr("y", 6).attr("width", x1 - x0 - 2).attr("height", 18).attr("rx", 3)
+        .attr("fill", s === 0 ? "#ecebe5" : "#e3e1d9");
+      svg.append("text").attr("class", "group-lbl").attr("x", (x0 + x1) / 2).attr("y", 19).attr("text-anchor", "middle")
+        .text(`stripe s${s} (P${s} on disk ${3 - s})`);
+    }
+
+    // 6 data chunks
+    const touchedChunks = [], touchedStripes = new Set();
+    for (let c = 0; c < 6; c++) {
+      const c0 = c * chunkKB, c1 = c0 + chunkKB;
+      const hit = offsetKB < c1 && (offsetKB + writeKB) > c0;
+      const s = Math.floor(c / nData);
+      if (hit) { touchedChunks.push(c); touchedStripes.add(s); }
+      svg.append("rect").attr("x", x(c0) + 1).attr("y", 30).attr("width", x(c1) - x(c0) - 2).attr("height", 44).attr("rx", 4)
+        .attr("fill", hit ? "var(--data)" : "#f2f1ec").attr("stroke", hit ? "var(--ink)" : "#c9c7be")
+        .attr("stroke-width", hit ? 2 : 1);
+      svg.append("text").attr("x", (x(c0) + x(c1)) / 2).attr("y", 49).attr("text-anchor", "middle")
+        .attr("fill", hit ? "#fff" : "var(--ink)").style("font", "600 11px var(--mono)").text(`D${c}`);
+      svg.append("text").attr("x", (x(c0) + x(c1)) / 2).attr("y", 64).attr("text-anchor", "middle")
+        .attr("fill", hit ? "rgba(255,255,255,.85)" : "var(--muted)").style("font", "9.5px var(--mono)")
+        .text(`${c0}–${c1}K`);
+    }
+
+    // Write window bar below
+    const wx0 = x(offsetKB), wx1 = x(offsetKB + writeKB);
+    svg.append("rect").attr("x", wx0).attr("y", 86).attr("width", wx1 - wx0).attr("height", 26).attr("rx", 4)
+      .attr("fill", touchedChunks.length === 1 ? "var(--rec)" : "var(--parity)");
+    svg.append("text").attr("x", (wx0 + wx1) / 2).attr("y", 103).attr("text-anchor", "middle")
+      .attr("fill", "#fff").style("font", "600 11px var(--mono)").text(`64 KB write`);
+
+    // Physical I/Os on 4-disk RAID 5:
+    // Each stripe touched does RMW: for 1 chunk in a stripe = 4 I/Os; for 2 chunks in same stripe = 4 I/Os (RCW!) or 6 (RMW).
+    let physIO, detail;
+    if (touchedChunks.length === 1) {
+      physIO = 4;
+      detail = "Aligned to 1 chunk in 1 stripe: 1 RMW = 4 physical I/Os (read old D & P, write new D & P).";
+    } else if (touchedStripes.size === 1) {
+      physIO = 4; // on 4-disk RAID 5 (3 data disks), touching 2 chunks in same stripe triggers RCW: read 1 untouched + write 2 data + P = 4 I/Os (or 6 if RMW)
+      detail = "Misaligned across 2 chunks in the SAME stripe: touches 2 data disks instead of 1 (6 I/Os with naive RMW, or 4 I/Os with RCW reading the 3rd data disk).";
+    } else {
+      physIO = 8;
+      detail = "Worst case — crosses a STRIPE boundary (s0 and s1): triggers two independent RMWs, updating BOTH P0 and P1 = 8 physical I/Os (2× normal cost)!";
+    }
+
+    status.attr("class", "status " + (touchedChunks.length === 1 ? "ok" : touchedStripes.size === 2 ? "bad" : "warn"))
+      .text(`${touchedChunks.length} chunk(s), ${touchedStripes.size} stripe(s) · ${physIO} I/Os`);
+    explain.text(`64 KB write at offset ${offsetKB} KB hits ${touchedChunks.map(c => "D" + c).join(" & ")} across ${touchedStripes.size} stripe(s).\n${detail}`);
+  }
+  render();
+}
+
+qdView(document.getElementById("qd-viz"));
+readView(document.getElementById("read-viz"));
+writePathsView(document.getElementById("wpath-viz"));
+mixedIopsView(document.getElementById("iops-viz"));
+alignView(document.getElementById("align-viz"));
