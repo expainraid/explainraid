@@ -160,28 +160,32 @@ function stripeView(el) {
         .attr("text-anchor", "middle").text(`disk ${d}`);
     }
 
-    const chunkGs = [];
+    const stripeRects = Array.from({ length: rows }, () => []);
     for (let c = 0; c < numChunks; c++) {
       const d = c % n, s = Math.floor(c / n);
       const startKB = c * chunkKB, endKB = startKB + chunkKB;
-      const g = svg.append("g").attr("class", "cell").attr("transform", `translate(${x(d)},${y(s)})`)
-        .attr("opacity", animate ? 0.08 : 1);
-      g.append("rect").attr("width", CW).attr("height", CH).attr("fill", "var(--data)");
+      const g = svg.append("g").attr("class", "cell").attr("transform", `translate(${x(d)},${y(s)})`);
+      if (animate) g.append("rect").attr("width", CW).attr("height", CH).attr("fill", "#e8e6de");
+      const barRect = g.append("rect").attr("width", animate ? 0 : CW).attr("height", CH).attr("fill", "var(--data)");
       g.append("text").attr("x", CW / 2).attr("y", 14).style("font-size", "11px").text(`chunk ${c}`);
       g.append("text").attr("class", "sub").attr("x", CW / 2).attr("y", 26).style("font-size", "9px")
         .text(`${startKB}–${endKB} KB`);
-      chunkGs.push(g);
+      stripeRects[s].push(barRect);
     }
 
     if (animate) {
-      let idx = 0;
-      const step = () => {
-        if (idx >= chunkGs.length) return;
-        chunkGs[idx].transition().duration(180).attr("opacity", 1);
-        idx++;
-        animTimer = setTimeout(step, 160);
+      // Duration proportional to chunk size: 256 KB on 1 disk takes 4x longer than 4x 64 KB in parallel.
+      const dur = Math.round((chunkKB / 256) * 1600);
+      const gap = rows > 1 ? 140 : 0;
+      let s = 0;
+      const runStripe = () => {
+        if (s >= rows) return;
+        const idx = s;
+        stripeRects[idx].forEach(r => r.transition().duration(dur).ease(d3.easeLinear).attr("width", CW));
+        s++;
+        if (s < rows) animTimer = setTimeout(runStripe, dur + gap);
       };
-      step();
+      runStripe();
     }
 
     status.attr("class", "status " + (disksUsed === n ? "ok" : "warn"))
