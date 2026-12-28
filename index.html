@@ -25,13 +25,13 @@
 </section>
 
 <section id="raid0" class="level skim">
-  <h2><span class="tag">RAID 0</span> Striping, no redundancy</h2>
+  <h2><span class="tag">2.1</span> RAID 0 — Striping, no redundancy</h2>
   <p>Blocks are split round-robin across <i>n</i> disks. Capacity is <code>n × size</code> and throughput scales with <i>n</i>. One failure makes the <b>whole array</b> unusable: every stripe loses a chunk, breaking filesystem metadata and any contiguous file larger than <code>(n − 1)</code> chunks. Fail any disk below.</p>
   <div class="viz" data-level="raid0" data-n="4"></div>
 </section>
 
 <section id="raid1" class="level">
-  <h2><span class="tag">RAID 1</span> Mirroring</h2>
+  <h2><span class="tag">2.2</span> RAID 1 — Mirroring</h2>
   <p>Every block is written to every disk. Capacity is <code>1 × size</code>, whatever <i>n</i> is. The array survives <code>n − 1</code> failures.</p>
   <ul class="facts">
     <li><b>Write:</b> one logical write costs <i>n</i> physical writes, issued in parallel. Latency is that of the slowest disk.</li>
@@ -43,7 +43,7 @@
 </section>
 
 <section id="raid234" class="level skim">
-  <h2><span class="tag">RAID 2 · 3 · 4</span> The road to distributed parity</h2>
+  <h2><span class="tag">2.3</span> RAID 2 · 3 · 4 — The road to distributed parity</h2>
   <div class="cards">
     <div class="card"><h3>RAID 2</h3><p>Bit-level striping with Hamming-code ECC disks. Drives later gained internal ECC, which made it redundant. It's no longer used.</p></div>
     <div class="card"><h3>RAID 3</h3><p>Byte-level striping and a dedicated parity disk. Every I/O touches every disk with the spindles in sync. It's fast for large streams and poor at concurrency.</p></div>
@@ -59,7 +59,7 @@
 </section>
 
 <section id="raid5" class="level">
-  <h2><span class="tag">RAID 5</span> Striping + distributed parity</h2>
+  <h2><span class="tag">2.4</span> RAID 5 — Striping + distributed parity</h2>
   <p>Each stripe holds <code>n − 1</code> data blocks and one parity block, <code>P = D₀ ⊕ D₁ ⊕ … ⊕ Dₙ₋₂</code>. The parity position <b>rotates</b> from stripe to stripe, which spreads parity writes evenly over the disks. This layout is <i>left-symmetric</i>, the Linux md default. Capacity is <code>(n − 1) × size</code>. The array tolerates <b>1</b> failure.</p>
   <p class="aside">Because XOR is self-inverting, any single missing block equals the XOR of its stripe-mates. Click a disk header to fail it and watch every block on it reappear.</p>
   <p class="viz-caption"><b>Click a data block</b> to select it and note its value, then press Write or Read. Click a disk header to fail it, then press Replace &amp; rebuild to watch a full rebuild. Compare the I/O counters with RAID 4: parity writes now spread over all disks.</p>
@@ -93,7 +93,7 @@
 </section>
 
 <section id="raid6" class="level">
-  <h2><span class="tag">RAID 6</span> Dual parity: P + Q</h2>
+  <h2><span class="tag">2.5</span> RAID 6 — Dual parity: P + Q</h2>
   <p>Two failures leave two unknowns, so two independent equations are needed. P is the same XOR. Q is a weighted sum over the Galois field GF(2⁸): <code>Q = g⁰·D₀ ⊕ g¹·D₁ ⊕ … </code> with <code>g = 2</code>. Distinct weights make the two equations independent, so any two lost blocks can be solved for. Capacity is <code>(n − 2) × size</code>. The array tolerates <b>2</b> failures. A small write costs <b>6 I/Os</b> (read D, P, Q; write D, P, Q).</p>
   <p class="aside">The values below are real GF(2⁸) arithmetic. Click disk headers to fail up to two disks and the page recovers the lost bytes by solving the P and Q equations.</p>
   <p class="viz-caption"><b>Click a data block</b> to select it and note its value, then press Write or Read. Click a disk header to fail one or two disks, then press Replace &amp; rebuild to watch a full rebuild. Compare the I/O counters with RAID 5: each small write costs 6 I/Os (D, P, and Q).</p>
@@ -112,7 +112,7 @@
 </section>
 
 <section id="compare" class="level">
-  <h2><span class="tag">Compare</span> Same disks, different trade-offs</h2>
+  <h2><span class="tag">2.6</span> Compare — Same disks, different trade-offs</h2>
   <div class="controls">
     <label>Disks <input type="range" id="cmpN" min="2" max="12" value="6"><output id="cmpNv">6</output></label>
     <label>Disk size <select id="cmpS"><option>1</option><option>4</option><option selected>8</option><option>16</option><option>24</option></select> TB</label>

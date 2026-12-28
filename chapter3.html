@@ -25,7 +25,7 @@
 </section>
 
 <section id="r10-01" class="level">
-  <h2><span class="tag">RAID 10 vs 01</span> Same disks, different failure survival</h2>
+  <h2><span class="tag">3.1</span> RAID 10 vs 01 — Same disks, different failure survival</h2>
   <p>Both combine striping (0) and mirroring (1) over an even number of disks <i>n</i> ≥ 4, with identical usable capacity (<code>n/2 × size</code>), write penalty (<code>2×</code>), and IOPS (<code>n·R</code> read, <code>(n/2)·R</code> write). The difference is which operator is on the inside:</p>
   <ul class="facts">
     <li><b>RAID 10 (1+0):</b> mirror pairs first, then stripe across the mirrors. Only losing <b>both disks of the same pair</b> kills the array.</li>
@@ -39,7 +39,7 @@
 </section>
 
 <section id="r50-60" class="level">
-  <h2><span class="tag">RAID 50 · 60</span> Striping parity groups</h2>
+  <h2><span class="tag">3.2</span> RAID 50 · 60 — Striping parity groups</h2>
   <p>A single very wide RAID 5 or RAID 6 array has a long rebuild window and high URE exposure. Splitting <i>n</i> disks into <i>g</i> smaller parity groups of <i>k</i> disks and striping (RAID 0) across them gives <b>RAID 50</b> (5+0) and <b>RAID 60</b> (6+0).</p>
   <ul class="facts">
     <li><b>RAID 50:</b> <i>g</i> groups of RAID 5 (<i>k</i> ≥ 3). Capacity <code>g·(k − 1)</code>. Survives <b>1 failure per group</b> (guaranteed 1, up to <i>g</i> if spread out). Write penalty stays <code>4×</code>.</li>
@@ -51,7 +51,7 @@
 </section>
 
 <section id="tree" class="level">
-  <h2><span class="tag">Generalizing</span> RAID as a tree of operators</h2>
+  <h2><span class="tag">3.3</span> Generalizing: RAID as a tree of operators</h2>
   <p>Nested RAID is not a set of special cases — it is a <b>tree of block-device combinators</b>. Each internal node applies one rule (<code>RAID 0</code> stripe, <code>RAID 1</code> mirror, <code>RAID 5</code> single parity, <code>RAID 6</code> dual parity) to its children and exposes a single virtual device upward.</p>
   <ul class="facts">
     <li><b>Failure propagates upward:</b> a <code>RAID 0</code> node fails if <i>any</i> child fails; a <code>RAID 1</code> node fails only if <i>all</i> children fail; <code>RAID 5</code> / <code>RAID 6</code> fail if more than 1 / 2 children fail.</li>
@@ -63,7 +63,7 @@
 </section>
 
 <section id="compare3" class="level">
-  <h2><span class="tag">Compare</span> Nested levels on the same disks</h2>
+  <h2><span class="tag">3.4</span> Compare — Nested levels on the same disks</h2>
   <div class="controls">
     <label>Disks <select id="cmp3N"><option>4</option><option>6</option><option selected>8</option><option>12</option><option>16</option></select></label>
     <label>Disk size <select id="cmp3S"><option>1</option><option>4</option><option selected>8</option><option>16</option><option>24</option></select> TB</label>
