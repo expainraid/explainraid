@@ -80,7 +80,7 @@
 <section id="alignment" class="level">
   <h2><span class="tag">4.5</span> Chunk size and stripe alignment</h2>
   <p>Choosing a chunk size is a trade-off between <b>small random I/O</b> (larger chunks keep each random request on a single disk, maximizing concurrency across independent requests) and <b>large sequential I/O</b> (smaller chunks spread a single stream across more disks). Typical defaults are <b>64 KB – 256 KB</b>.</p>
-  <p><b>Misalignment</b> happens when a partition table or filesystem starts at an offset that is not a multiple of the stripe unit (for example starting at sector 63 = 31.5 KB, or an LVM header offset). A single aligned 64 KB write touches <b>1 chunk</b>; shift it by +32 KB and the exact same write straddles <b>2 chunks</b> — or across a stripe boundary, <b>2 separate stripes</b>, doubling the physical I/Os.</p>
+  <p><b>Misalignment</b> happens when a partition or filesystem starts at an offset that is not a multiple of the stripe unit (for example starting at sector 63 = 31.5 KB, or an LVM header offset). A single aligned 64 KB write touches <b>1 chunk</b>; shift it by +32 KB and the exact same write straddles <b>2 chunks</b> — or across a stripe boundary, <b>2 separate stripes</b>, doubling the physical I/Os.</p>
   <p class="viz-caption"><b>Drag the write offset</b> (or click a preset) to move a 64 KB write across a 4-disk RAID 5 array (64 KB chunks) and watch physical I/Os double when it crosses a chunk or stripe boundary.</p>
   <div class="viz" id="align-viz"></div>
 </section>
