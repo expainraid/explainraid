@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Glossary</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <b>Glossary</b></span></span>
+  <nav>
+    <a href="#a-l">A–L</a><a href="#m-r">M–R</a><a href="#s-z">S–Z</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Reference</p>
+  <h1>Glossary of acronyms</h1>
+  <p class="lede">Every storage and reliability acronym introduced across Chapters 1–5, with its expansion, plain-English meaning, and the chapter where it first appears.</p>
+</section>
+
+<section id="a-l" class="level">
+  <h2><span class="tag">A–L</span></h2>
+  <div class="table-wrap">
+    <table>
+      <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
+      <tr><td><b>AFR</b></td><td>Annualized Failure Rate</td><td>Fraction of drives expected to fail per year (e.g. 2% AFR ≈ <code>MTBF = 438,000 h</code>).</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>CCTL</b></td><td>Command Completion Time Limit</td><td>Hitachi/Toshiba name for capping internal drive error-recovery retries (~7 s) so RAID does not drop the disk.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
+      <tr><td><b>ECC</b></td><td>Error-Correcting Code</td><td>Redundant bits stored with data to detect and fix bit errors (built into modern drives; used externally in RAID 2).</td><td><a href="index.html#raid234">Ch 2.3</a></td></tr>
+      <tr><td><b>ERC</b></td><td>Error Recovery Control</td><td>Seagate name for Time-Limited Error Recovery (see <b>TLER</b>).</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
+      <tr><td><b>GF(2⁸)</b></td><td>Galois Field of 256 elements</td><td>Finite-field arithmetic over bytes used by RAID 6 to compute the independent second parity syndrome <code>Q</code>.</td><td><a href="chapter1.html#beyond-xor">Ch 1.5</a>, <a href="index.html#raid6">2.5</a></td></tr>
+      <tr><td><b>HDD</b></td><td>Hard Disk Drive</td><td>Spinning magnetic disk; high sequential throughput (~180 MB/s) but low random IOPS (~150) due to mechanical seeks.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>I/O</b></td><td>Input / Output</td><td>A single read or write operation issued to a logical array or physical disk.</td><td><a href="chapter1.html#lba">Ch 1–5</a></td></tr>
+      <tr><td><b>IOPS</b></td><td>Input/Output Operations Per Second</td><td>Rate of small random reads or writes completed per second (denoted <code>R</code> for a single disk).</td><td><a href="index.html#compare">Ch 2.6</a>, <a href="chapter4.html#io-basics">4.1–4.4</a></td></tr>
+      <tr><td><b>LBA</b></td><td>Logical Block Address</td><td>Zero-based integer index identifying a fixed-size block on a virtual or physical disk.</td><td><a href="chapter1.html#lba">Ch 1.1</a></td></tr>
+      <tr><td><b>LVM</b></td><td>Logical Volume Manager</td><td>Linux volume-management layer sitting above disks/RAID; its metadata header can misalign stripes if offset poorly.</td><td><a href="chapter4.html#alignment">Ch 4.6</a></td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="m-r" class="level">
+  <h2><span class="tag">M–R</span></h2>
+  <div class="table-wrap">
+    <table>
+      <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
+      <tr><td><b>md / mdadm</b></td><td>Multiple Devices (Linux)</td><td>Linux kernel software RAID driver (<code>md</code>) and its command-line administration tool (<code>mdadm</code>).</td><td><a href="index.html#raid1">Ch 2.2</a>, <a href="chapter4.html#write-paths">4.3</a></td></tr>
+      <tr><td><b>MTBF</b></td><td>Mean Time Between Failures</td><td>Average operating hours between failures of a single drive (<code>8760 / AFR</code> under a constant failure rate).</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>MTTDL</b></td><td>Mean Time To Data Loss</td><td>Theoretical average time until an array suffers unrecoverable data loss under a Markov model.</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>MTTR</b></td><td>Mean Time To Repair</td><td>Total vulnerable window from disk failure until redundancy is restored (<code>swap delay + rebuild time</code>).</td><td><a href="chapter5.html#rebuild">Ch 5.2</a>, <a href="chapter5.html#mttdl">5.4</a></td></tr>
+      <tr><td><b>NAS</b></td><td>Network-Attached Storage</td><td>Dedicated storage appliance or server; NAS-class drives support TLER/ERC and vibration tolerance.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
+      <tr><td><b>NVMe</b></td><td>Non-Volatile Memory Express</td><td>High-speed PCIe protocol for flash SSDs delivering tens of thousands of random IOPS and multi-GB/s throughput.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>OLTP</b></td><td>Online Transaction Processing</td><td>Database workload dominated by small, concurrent random reads and writes (typically ~70% read / 30% write).</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a></td></tr>
+      <tr><td><b>QD</b></td><td>Queue Depth</td><td>Number of I/O requests in flight simultaneously; random IOPS scales with disks only when <code>QD ≥ n</code>.</td><td><a href="chapter4.html#io-basics">Ch 4.1</a></td></tr>
+      <tr><td><b>RAID</b></td><td>Redundant Array of Independent Disks</td><td>Combining multiple physical disks into one logical block device for capacity, speed, and/or fault tolerance.</td><td><a href="chapter1.html#lba">Ch 1–5</a></td></tr>
+      <tr><td><b>RCW</b></td><td>Reconstruct-Write</td><td>Parity write path for updating more than half a stripe: read untouched blocks, compute parity from scratch, write new blocks + parity.</td><td><a href="chapter4.html#write-paths">Ch 4.3</a></td></tr>
+      <tr><td><b>RMW</b></td><td>Read-Modify-Write</td><td>Small-write parity path: read old data + old parity, XOR delta, write new data + new parity (4 I/Os on RAID 5, 6 on RAID 6).</td><td><a href="index.html#raid5">Ch 2.4</a>, <a href="chapter4.html#write-paths">4.3</a></td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="s-z" class="level">
+  <h2><span class="tag">S–Z</span></h2>
+  <div class="table-wrap">
+    <table>
+      <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
+      <tr><td><b>SATA</b></td><td>Serial ATA</td><td>Legacy storage bus (~550 MB/s cap) used by consumer HDDs and entry-level SSDs.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>SMART</b></td><td>Self-Monitoring, Analysis and Reporting Technology</td><td>On-drive diagnostics reporting reallocated sectors, pending sectors, and read errors used to decide re-add vs replace.</td><td><a href="index.html#raid1">Ch 2.2</a></td></tr>
+      <tr><td><b>SSD</b></td><td>Solid-State Drive</td><td>Flash-based drive with no mechanical seek latency; much faster random IOPS and rebuilds than HDDs.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>TLER</b></td><td>Time-Limited Error Recovery</td><td>Western Digital feature (see <b>ERC</b>, <b>CCTL</b>) limiting internal sector-retry stalls to ~7 s so RAID handles recovery.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
+      <tr><td><b>URE</b></td><td>Unrecoverable Read Error</td><td>A sector a drive cannot read even after internal ECC and retries (rated e.g. 1 per 10¹⁴–10¹⁶ bits read).</td><td><a href="index.html#raid5">Ch 2.4</a>, <a href="chapter5.html#ure">5.3</a></td></tr>
+      <tr><td><b>XOR</b></td><td>Exclusive OR (<code>⊕</code>)</td><td>Bitwise binary operation that is self-inverting (<code>a ⊕ a = 0</code>), forming the basis of single parity <code>P</code> in RAID 4/5/6.</td><td><a href="chapter1.html#parity">Ch 1.4</a>, <a href="index.html#raid5">2.4</a></td></tr>
+    </table>
+  </div>
+</section>
+</main>
+
+<footer>ExplainRAID · glossary · <a href="chapter5.html">← Chapter 5: Failure &amp; Rebuild</a></footer>
+</body>
+</html>

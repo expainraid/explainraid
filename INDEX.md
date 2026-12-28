@@ -84,7 +84,9 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
 ## 8. Choosing a Level (wrap-up)
 - 8.1 Decision guide by workload (DB, VM host, media archive, home NAS)
 - 8.2 Common misconceptions checklist
-- 8.3 Glossary
+
+## Glossary (`glossary.html`)
+- Alphabetical reference of all storage, RAID, and reliability acronyms introduced across chapters, with cross-links to their first appearance.
 
 ---
 

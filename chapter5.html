@@ -10,7 +10,7 @@
 </head>
 <body>
 <header class="top">
-  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <b>Ch 5</b></span></span>
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <b>Ch 5</b> · <a href="glossary.html">Glossary</a></span></span>
   <nav>
     <a href="#lifecycle">States</a><a href="#rebuild">Rebuild</a><a href="#ure">URE Math</a><a href="#mttdl">MTTDL</a>
   </nav>
@@ -33,15 +33,15 @@
   <p class="viz-caption"><b>Trigger disk failures, start a rebuild, or inject a failure mid-rebuild</b> to step through the state machine for RAID 5 vs RAID 6.</p>
   <div class="viz" id="state-viz"></div>
   <div class="aside">
-    <p><b>TLER / ERC (Time-Limited Error Recovery).</b> Disks rarely fail cleanly overnight — they often stall retrying a single weak sector. Consumer drives retry internally for <b>30–120 seconds</b>, causing a RAID controller or Linux <code>md</code> to time out and <b>kick a mostly healthy disk out of the array</b>. NAS and enterprise drives (TLER / ERC / CCTL) cap internal retries at <b>~7 seconds</b> and return a read error quickly so RAID can reconstruct that one sector from parity and overwrite it without dropping the whole disk.</p>
+    <p><b>Time-Limited Error Recovery (TLER / ERC / CCTL).</b> Disks rarely fail cleanly overnight — they often stall retrying a single weak sector. Consumer drives retry internally for <b>30–120 seconds</b>, causing a RAID controller or Linux <code>md</code> to time out and <b>kick a mostly healthy disk out of the array</b>. Network-Attached Storage (NAS) and enterprise drives implement <b>TLER</b> (Western Digital), <b>Error Recovery Control (ERC, Seagate)</b>, or <b>Command Completion Time Limit (CCTL, Hitachi/Toshiba)</b> to cap internal retries at <b>~7 seconds</b> and return a read error quickly so RAID can reconstruct that one sector from parity and overwrite it without dropping the whole disk.</p>
   </div>
 </section>
 
 <section id="rebuild" class="level">
   <h2><span class="tag">5.2</span> Rebuild time, foreground contention &amp; hot spares</h2>
-  <p>A 16 TB HDD streaming sequentially at 180 MB/s takes ~25 hours in an idle lab — and often <b>2–4 days</b> in production. Every surviving disk must read its full capacity while simultaneously serving live application I/O. On spinning disks, random foreground seeks shatter sequential rebuild throughput; controllers therefore <b>throttle</b> rebuild bandwidth (e.g. Linux <code>md</code> <code>sync_speed_min</code> / <code>sync_speed_max</code>), trading application latency directly against exposure time.</p>
+  <p>A 16 TB hard disk drive (HDD) streaming sequentially at 180 MB/s takes ~25 hours in an idle lab — and often <b>2–4 days</b> in production. Every surviving disk must read its full capacity while simultaneously serving live application I/O. On spinning disks, random foreground seeks shatter sequential rebuild throughput; controllers therefore <b>throttle</b> rebuild bandwidth (e.g. Linux <code>md</code> <code>sync_speed_min</code> / <code>sync_speed_max</code>), trading application latency directly against exposure time.</p>
   <ul class="facts">
-    <li><b>Total vulnerable window (MTTR):</b> <code>detection &amp; swap delay + rebuild time</code>. A <b>hot spare</b> cuts human swap delay from hours (or a weekend) down to seconds.</li>
+    <li><b>Mean Time To Repair (MTTR):</b> the total vulnerable window, <code>detection &amp; swap delay + rebuild time</code>. A <b>hot spare</b> cuts human swap delay from hours (or a weekend) down to seconds.</li>
     <li><b>Single-target bottleneck:</b> in classic RAID, all reconstructed blocks write to <b>one</b> replacement disk, capping rebuild speed at a single drive's write rate.</li>
   </ul>
   <p class="viz-caption"><b>Adjust disk size, drive class, foreground load, and spare mode</b> to see how seek contention and manual swap delay stretch the vulnerable window.</p>
@@ -53,7 +53,7 @@
 </section>
 
 <section id="ure" class="level">
-  <h2><span class="tag">5.3</span> URE math during rebuild</h2>
+  <h2><span class="tag">5.3</span> Unrecoverable Read Error (URE) math during rebuild</h2>
   <p>Rebuilding one failed disk in an <i>n</i>-disk RAID 5 requires reading <code>(n − 1) × disk size</code> bits across the surviving drives without hitting an <b>unrecoverable read error (URE)</b>. If each bit fails independently with rate <code>u</code>, the probability of reading <code>B</code> bits cleanly is:</p>
   <p class="parity-live">P(clean rebuild) = (1 − u)^B ≈ e^(−B · u)    where B = (disks read) × (disk size in bits)</p>
   <p>In RAID 50, only the failed sub-group rebuilds (fewer bits read). In RAID 6 / 60, a single URE is absorbed by the second parity — data loss from UREs requires <b>two</b> UREs landing in the <i>exact same stripe</i>, which has negligible probability.</p>
@@ -65,8 +65,8 @@
 </section>
 
 <section id="mttdl" class="level">
-  <h2><span class="tag">5.4</span> Rebuild-window risk &amp; MTTDL (and why it lies)</h2>
-  <p>Under the classic Markov model (independent, constant-rate failures with single-disk <code>MTBF = 8760 / AFR</code> and repair window <code>MTTR</code>), RAID 5 loses data when a second disk fails among the <code>n − 1</code> survivors during rebuild, giving:</p>
+  <h2><span class="tag">5.4</span> Rebuild-window risk &amp; Mean Time To Data Loss (MTTDL)</h2>
+  <p>Reliability papers summarize array durability with <b>Mean Time To Data Loss (MTTDL)</b>. Under the classic Markov model (independent, constant-rate failures), a single disk's <b>Mean Time Between Failures (MTBF)</b> is derived from its <b>Annualized Failure Rate (AFR)</b> as <code>MTBF = 8760 / AFR</code> hours. With repair window <code>MTTR</code>, RAID 5 loses data when a second disk fails among the <code>n − 1</code> survivors during rebuild, giving:</p>
   <p class="parity-live">P(2nd fail in rebuild) ≈ 1 − e^(−(n − 1)·k·MTTR / MTBF)     ·     MTTDL(R5) ≈ MTBF² / (n·(n − 1)·k·MTTR)</p>
   <p>Because <code>MTBF</code> is squared, textbook MTTDL predicts <b>centuries or millennia</b> — which is why MTTDL routinely lulls teams into a false sense of security. Real failures are <b>correlated</b> (<code>k &gt; 1</code>): drives from the same batch age together, share the same power/cooling/vibration shock, and the heavy read stress of a rebuild exposes latent bad sectors on surviving disks at the worst possible moment.</p>
   <p class="viz-caption"><b>Adjust disk count, rebuild window (MTTR), drive AFR, and correlated-stress factor <code>k</code></b> to see how quickly correlated failures collapse theoretical MTTDL.</p>
@@ -77,7 +77,7 @@
 </section>
 </main>
 
-<footer>ExplainRAID · chapter 5 draft · <a href="chapter4.html">← Chapter 4: Performance</a></footer>
+<footer>ExplainRAID · chapter 5 draft · <a href="chapter4.html">← Chapter 4: Performance</a> · <a href="glossary.html">Glossary →</a></footer>
 
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script type="module" src="js/chapter5.js"></script>
