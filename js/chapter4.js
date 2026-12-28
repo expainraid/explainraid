@@ -367,6 +367,13 @@ function mixedIopsView(el) {
   const explain = root.append("div").attr("class", "explain");
   const fmt = v => v >= 10000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v).toLocaleString("en-US");
 
+  function bestGroups(total, minG) {
+    for (let s = 2; s * minG <= total; s++) {
+      if (total % s === 0 && total / s >= minG) return [s, total / s];
+    }
+    return null;
+  }
+
   function render() {
     nOut.text(n);
     wOut.text(`${writePct}% (R ${100 - writePct}%)`);
@@ -374,15 +381,18 @@ function mixedIopsView(el) {
 
     const w = writePct / 100, r = 1 - w;
     const raw = n * R;
+    const g50 = bestGroups(n, 3), g60 = bestGroups(n, 4);
     const levels = [
       { name: "RAID 0", pen: 1, col: "var(--data)", ok: n >= 2, req: "needs ≥ 2 disks" },
       { name: `RAID 1 (${n}-way)`, pen: n, col: "var(--mirror)", ok: n >= 2, req: "needs ≥ 2 disks" },
       { name: "RAID 10", pen: 2, col: "var(--rec)", ok: n >= 4 && n % 2 === 0, req: "needs ≥ 4 even disks" },
       { name: "RAID 5", pen: 4, col: "var(--parity)", ok: n >= 3, req: "needs ≥ 3 disks" },
+      { name: g50 ? `RAID 50 (${g50[0]}×${g50[1]})` : "RAID 50", pen: 4, col: "var(--parity)", op: 0.72, ok: !!g50, req: "needs ≥ 2 groups of ≥ 3 disks" },
       { name: "RAID 6", pen: 6, col: "var(--q)", ok: n >= 4, req: "needs ≥ 4 disks" },
+      { name: g60 ? `RAID 60 (${g60[0]}×${g60[1]})` : "RAID 60", pen: 6, col: "var(--q)", op: 0.72, ok: !!g60, req: "needs ≥ 2 groups of ≥ 4 disks" },
     ].map(l => ({ ...l, iops: l.ok ? raw / (r + w * l.pen) : null }));
 
-    const W = 680, LEFT = 122, RIGHT = 148, TOP = 20, ROW = 34, BH = 20;
+    const W = 680, LEFT = 132, RIGHT = 148, TOP = 20, ROW = 34, BH = 20;
     const H = TOP + levels.length * ROW + 10;
     const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
     const x = d3.scaleLinear().domain([0, raw]).range([LEFT, W - RIGHT]);
@@ -404,17 +414,17 @@ function mixedIopsView(el) {
         return;
       }
       svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", Math.max(2, x(l.iops) - LEFT))
-        .attr("height", BH).attr("rx", 3).attr("fill", l.col);
+        .attr("height", BH).attr("rx", 3).attr("fill", l.col).attr("opacity", l.op ?? 1);
       const pct = Math.round(100 * l.iops / R);
       svg.append("text").attr("x", x(l.iops) + 8).attr("y", y + 14).style("font", "11.5px var(--mono)").attr("fill", "var(--ink)")
         .text(`${fmt(l.iops)} IOPS (${pct}%)`);
     });
 
     const byName = nm => levels.find(l => l.name.startsWith(nm));
-    const r1 = byName("RAID 1 ("), r10 = byName("RAID 10"), r5 = byName("RAID 5"), r6 = byName("RAID 6");
+    const r1 = byName("RAID 1 ("), r10 = byName("RAID 10"), r5 = byName("RAID 5"), r50 = byName("RAID 50"), r6 = byName("RAID 6"), r60 = byName("RAID 60");
     let detail;
     if (r10.ok && r5.ok && r6.ok) {
-      detail = `RAID 10 delivers ${(r10.iops / r5.iops).toFixed(2)}× the IOPS of RAID 5 and ${(r10.iops / r6.iops).toFixed(2)}× the IOPS of RAID 6.`;
+      detail = `RAID 10 delivers ${(r10.iops / r5.iops).toFixed(2)}× the IOPS of RAID 5/50 and ${(r10.iops / r6.iops).toFixed(2)}× the IOPS of RAID 6/60.`;
     } else if (r5.ok && r6.ok) {
       detail = `RAID 5 delivers ${fmt(r5.iops)} IOPS vs ${fmt(r6.iops)} IOPS for RAID 6 (RAID 10 needs an even number of disks).`;
     } else if (r5.ok) {
@@ -422,7 +432,10 @@ function mixedIopsView(el) {
     } else {
       detail = `On 2 disks only RAID 0 (${fmt(levels[0].iops)} IOPS) and 2-way RAID 1 (${fmt(r1.iops)} IOPS, 2× write penalty) are possible.`;
     }
-    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (1 disk = ${fmt(R)} IOPS; % relative to 1 disk):\n${detail}`);
+    const nestedNote = (r50.ok || r60.ok)
+      ? `\nRAID 50 (p = 4) and RAID 60 (p = 6) match RAID 5 / RAID 6 on small random IOPS — each random write still triggers one sub-group RMW — while trading extra parity disks for smaller rebuild domains.`
+      : "";
+    explain.text(`At ${100 - writePct}% read / ${writePct}% write on ${n} disks (1 disk = ${fmt(R)} IOPS; % relative to 1 disk):\n${detail}${nestedNote}`);
   }
   render();
 }

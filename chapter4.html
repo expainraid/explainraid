@@ -66,7 +66,7 @@
 <section id="mixed-iops" class="level">
   <h2><span class="tag">4.4</span> Mixed-workload effective IOPS</h2>
   <p>Real workloads mix reads and writes (for example 70% reads / 30% writes on an OLTP database). If a fraction <code>r</code> of requests are reads and <code>w = 1 − r</code> are small random writes with penalty <code>p</code>, the average physical I/Os per logical request is <code>r + w·p</code>, giving:</p>
-  <p class="parity-live">Effective IOPS = (n · R) / (r + w · p)    where p = 1 (R0), 2 (R1/R10), 4 (R5), 6 (R6)</p>
+  <p class="parity-live">Effective IOPS = (n · R) / (r + w · p)    where p = 1 (R0), n (R1), 2 (R10), 4 (R5/R50), 6 (R6/R60)</p>
   <p class="viz-caption"><b>Adjust disk count, drive class, and write percentage</b> to see how quickly a 4× or 6× write penalty erodes IOPS as writes rise.</p>
   <div class="viz" id="iops-viz"></div>
 </section>
