@@ -40,7 +40,7 @@
       <tr><td><b>GF(2⁸)</b></td><td>Galois Field of 256 elements</td><td>Finite-field arithmetic over bytes used by RAID 6 to compute the independent second parity syndrome <code>Q</code>.</td><td><a href="chapter1.html#beyond-xor">Ch 1.5</a>, <a href="index.html#raid6">2.5</a></td></tr>
       <tr><td><b>HBA</b></td><td>Host Bus Adapter</td><td>Storage controller card run in stateless pass-through ("IT") mode to expose raw disks directly to software RAID or ZFS.</td><td><a href="chapter7.html#hw-sw">Ch 7.1</a></td></tr>
       <tr><td><b>HDD</b></td><td>Hard Disk Drive</td><td>Spinning magnetic disk; high sequential throughput (~180 MB/s) but low random IOPS (~150) due to mechanical seeks.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
-      <tr><td><b>I/O</b></td><td>Input / Output</td><td>A single read or write operation issued to a logical array or physical disk.</td><td><a href="chapter1.html#lba">Ch 1–6</a></td></tr>
+      <tr><td><b>I/O</b></td><td>Input / Output</td><td>A single read or write operation issued to a logical array or physical disk.</td><td><a href="chapter1.html#lba">Ch 1–7</a></td></tr>
       <tr><td><b>IOPS</b></td><td>Input/Output Operations Per Second</td><td>Rate of small random reads or writes completed per second (denoted <code>R</code> for a single disk).</td><td><a href="index.html#compare">Ch 2.6</a>, <a href="chapter4.html#io-basics">4.1–4.4</a></td></tr>
       <tr><td><b>LBA</b></td><td>Logical Block Address</td><td>Zero-based integer index identifying a fixed-size block on a virtual or physical disk.</td><td><a href="chapter1.html#lba">Ch 1.1</a></td></tr>
       <tr><td><b>LSE</b></td><td>Latent Sector Error</td><td>An unreadable sector sitting silently on cold data until a scrub or rebuild tries to read it.</td><td><a href="chapter6.html#scrubbing">Ch 6.4</a></td></tr>
@@ -64,7 +64,7 @@
       <tr><td><b>PLP</b></td><td>Power-Loss Protection</td><td>On-drive capacitors in enterprise SSDs that flush volatile DRAM buffers and flash translation tables safely during a power outage.</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
       <tr><td><b>PPL</b></td><td>Partial Parity Log</td><td>Software write-hole mitigation (Linux <code>md</code>) that logs the XOR of untouched stripe blocks before overwriting data, enabling clean recovery on crash + disk failure.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a></td></tr>
       <tr><td><b>QD</b></td><td>Queue Depth</td><td>Number of I/O requests in flight simultaneously; random IOPS scales with disks only when <code>QD ≥ n</code>.</td><td><a href="chapter4.html#io-basics">Ch 4.1</a></td></tr>
-      <tr><td><b>RAID</b></td><td>Redundant Array of Independent Disks</td><td>Combining multiple physical disks into one logical block device for capacity, speed, and/or fault tolerance.</td><td><a href="chapter1.html#lba">Ch 1–5</a></td></tr>
+      <tr><td><b>RAID</b></td><td>Redundant Array of Independent Disks</td><td>Combining multiple physical disks into one logical block device for capacity, speed, and/or fault tolerance.</td><td><a href="chapter1.html#lba">Ch 1–7</a></td></tr>
       <tr><td><b>RCW</b></td><td>Reconstruct-Write</td><td>Parity write path for updating more than half a stripe: read untouched blocks, compute parity from scratch, write new blocks + parity.</td><td><a href="chapter4.html#write-paths">Ch 4.3</a></td></tr>
       <tr><td><b>RMW</b></td><td>Read-Modify-Write</td><td>Small-write parity path: read old data + old parity, XOR delta, write new data + new parity (4 I/Os on RAID 5, 6 on RAID 6).</td><td><a href="index.html#raid5">Ch 2.4</a>, <a href="chapter4.html#write-paths">4.3</a></td></tr>
     </table>
@@ -86,6 +86,7 @@
       <tr><td><b>URE</b></td><td>Unrecoverable Read Error</td><td>A sector a drive cannot read even after internal ECC and retries (rated e.g. 1 per 10¹⁴–10¹⁶ bits read).</td><td><a href="index.html#raid5">Ch 2.4</a>, <a href="chapter5.html#ure">5.3</a></td></tr>
       <tr><td><b>WAF</b></td><td>Write Amplification Factor</td><td>Ratio of physical flash bytes written internally by an SSD to logical bytes written by the host.</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
       <tr><td><b>XOR</b></td><td>Exclusive OR (<code>⊕</code>)</td><td>Bitwise binary operation that is self-inverting (<code>a ⊕ a = 0</code>), forming the basis of single parity <code>P</code> in RAID 4/5/6.</td><td><a href="chapter1.html#parity">Ch 1.4</a>, <a href="index.html#raid5">2.4</a></td></tr>
+      <tr><td><b>ZFS</b></td><td>Zettabyte File System</td><td>Integrated Copy-on-Write filesystem and volume manager with end-to-end checksums and variable-width RAID-Z stripes.</td><td><a href="chapter7.html#three-layer">Ch 7.2</a></td></tr>
     </table>
   </div>
 </section>
