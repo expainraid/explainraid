@@ -10,7 +10,6 @@ function lbaView(el) {
   const modes = [
     ["stripe", "Striped (round-robin)"],
     ["linear", "Linear (JBOD)"],
-    ["mirror", "Mirrored (2 pairs)"],
   ];
   const btns = modes.map(([k, label]) =>
     bar.append("button").text(label).on("click", () => { mode = k; sel = Math.min(sel, maxLba() - 1); render(); })
@@ -19,24 +18,16 @@ function lbaView(el) {
   const svgWrap = root.append("div");
   const explain = root.append("div").attr("class", "explain");
 
-  const maxLba = () => (mode === "mirror" ? 6 : 12);
+  const maxLba = () => 12;
   function mapLba(k) {
     if (mode === "linear") return [{ d: Math.floor(k / blocksPerDisk), off: k % blocksPerDisk, mirror: false }];
-    if (mode === "stripe") return [{ d: k % n, off: Math.floor(k / n), mirror: false }];
-    // Mirrored 2 pairs: pair 0 = disks 0,1; pair 1 = disks 2,3
-    const pair = k % 2, off = Math.floor(k / 2);
-    return [
-      { d: pair * 2, off, mirror: false },
-      { d: pair * 2 + 1, off, mirror: true },
-    ];
+    return [{ d: k % n, off: Math.floor(k / n), mirror: false }];
   }
 
   function render() {
     btns.forEach((b, i) => b.classed("active", modes[i][0] === mode));
-    const items = mode === "mirror"
-      ? [["data", "logical / primary"], ["mirror", "mirror copy"]]
-      : [["data", "data block"]];
-    legend.selectAll("span").data(items).join("span").html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
+    legend.selectAll("span").data([["data", "data block"]]).join("span")
+      .html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
 
     svgWrap.html("");
     const total = maxLba();
@@ -108,9 +99,7 @@ function lbaView(el) {
 
     const formula = mode === "stripe"
       ? `disk = ${sel} % ${n} = ${targets[0].d},  offset = ⌊${sel} / ${n}⌋ = ${targets[0].off}`
-      : mode === "linear"
-        ? `disk = ⌊${sel} / ${blocksPerDisk}⌋ = ${targets[0].d},  offset = ${sel} % ${blocksPerDisk} = ${targets[0].off}`
-        : `pair = ${sel} % 2 = ${sel % 2} (disks ${targets[0].d} & ${targets[1].d}),  offset = ⌊${sel} / 2⌋ = ${targets[0].off}`;
+      : `disk = ⌊${sel} / ${blocksPerDisk}⌋ = ${targets[0].d},  offset = ${sel} % ${blocksPerDisk} = ${targets[0].off}`;
     const dest = targets.map(t => `(disk ${t.d}, off ${t.off})`).join(" and ");
     explain.text(`LBA ${sel} → ${dest}\nRule: ${formula}`);
   }

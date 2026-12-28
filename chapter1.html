@@ -66,6 +66,14 @@
   </ul>
   <p class="viz-caption"><b>Click any bit</b> on D0–D2 to flip it and watch P update in real time. <b>Click a disk label</b> to fail that disk and watch every bit rebuild from its column.</p>
   <div class="viz" id="xor-viz"></div>
+  <div class="aside">
+    <p><b>Three practical consequences of XOR parity:</b></p>
+    <ul class="facts">
+      <li><b>Incremental updates:</b> because <code>x ⊕ x = 0</code>, changing one block does not require reading the rest of the stripe. XOR out the old value and XOR in the new one: <code>P′ = P ⊕ D<sub>old</sub> ⊕ D<sub>new</sub></code>. Chapter 2 shows how this creates the 4-I/O small-write penalty.</li>
+      <li><b>Bytes to chunks:</b> the grid above shows 1 byte, and real RAID applies the exact same bitwise XOR independently at every byte (or 64-bit word) offset across a 64 KB+ chunk.</li>
+      <li><b>Erasures, not silent errors:</b> XOR recovery assumes a <b>fail-stop</b> model — you already know <i>which</i> disk failed (an erasure). If a disk silently flips a bit, parity detects a mismatch (<code>D₀ ⊕ D₁ ⊕ D₂ ≠ P</code>) but cannot tell which disk is lying; locating silent corruption requires per-block checksums (Chapter 6).</li>
+    </ul>
+  </div>
 </section>
 
 <section id="beyond-xor" class="level">

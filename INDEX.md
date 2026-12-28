@@ -23,6 +23,7 @@ Legend: [V] = key visual/interaction idea. Mark edits with `>` comments or just 
   [V] Write fans out to all mirrors; read served by any
 - 1.4 Parity: XOR as the core trick
   [V] Interactive bit grid: flip bits, watch parity update; delete a disk, rebuild it
+  - Incremental XOR update (`P' = P ⊕ D_old ⊕ D_new`), byte-to-chunk granularity, fail-stop erasure assumption vs silent corruption
 - 1.5 Beyond XOR: why two failures need a second, independent equation (Reed–Solomon / Galois field intuition, no heavy math)
 
 ## 2. The Standard Levels
