@@ -13,7 +13,9 @@ export function rmwDemo(el) {
   const legend = d3.select(el).append("div").attr("class", "legend");
   legend.selectAll("span").data([["data", "data block"], ["parity", "parity P"]]).join("span")
     .html(([k, label]) => `<i class="sw ${k}"></i>${label}`);
-  const svg = d3.select(el).append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.3 + "px");
+  const svg = d3.select(el).append("div").attr("class", "svg-scroll")
+    .append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.3 + "px")
+    .style("--min-w", `${Math.min(W, 460)}px`);
   const explain = d3.select(el).append("div").attr("class", "explain");
 
   const g = svg.selectAll(".cell").data(d3.range(n)).join("g").attr("class", "cell")

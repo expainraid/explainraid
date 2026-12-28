@@ -18,7 +18,7 @@ function qdView(el) {
   );
   bar.append("button").text("Re-sample latencies").on("click", () => { genBatch(); render(); });
   const status = bar.append("span").attr("class", "status");
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   const n = 4, numOps = 8;
@@ -145,7 +145,7 @@ function readView(el) {
   legend.selectAll("span").data([["data", "sequential read throughput (×T)"], ["rec", "random read IOPS (×R)"]]).join("span")
     .html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
 
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render() {
@@ -244,7 +244,7 @@ function writePathsView(el) {
     ["rec", "extra READ needed"],
   ]).join("span").html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
 
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render() {
@@ -348,7 +348,7 @@ function mixedIopsView(el) {
     .style("width", "110px").on("input", function () { writePct = +this.value; render(); });
   const wOut = wGrp.append("span").style("font-weight", "600").text(`${writePct}%`);
 
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
   const fmt = v => v >= 10000 ? `${(v / 1000).toFixed(1)}k` : Math.round(v).toLocaleString("en-US");
 
@@ -412,7 +412,7 @@ function alignView(el) {
     .style("flex", "1").style("min-width", "160px").on("input", function () { offsetKB = +this.value; render(); });
   const offOut = ctl.append("span").style("font-weight", "600");
 
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render() {

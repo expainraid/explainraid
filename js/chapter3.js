@@ -21,8 +21,8 @@ function r10vs01View(el) {
     .html(([k, l]) => `<i class="sw ${k}"></i>${l}`);
 
   const gridBox = root.append("div").attr("class", "dual-grid");
-  const p10 = gridBox.append("div").attr("class", "subpanel");
-  const p01 = gridBox.append("div").attr("class", "subpanel");
+  const p10 = gridBox.append("div").attr("class", "subpanel svg-scroll");
+  const p01 = gridBox.append("div").attr("class", "subpanel svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   let vals10, vals01;
@@ -170,7 +170,7 @@ function r5060View(el) {
   const reset = bar.append("button").text("Restore all disks").on("click", () => { failed.clear(); render(); });
   const status = bar.append("span").attr("class", "status");
   const legend = root.append("div").attr("class", "legend");
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   let grids;
@@ -339,7 +339,7 @@ function treeView(el) {
   const reset = bar.append("button").text("Restore").on("click", () => { failed.clear(); render(); });
   const status = bar.append("span").attr("class", "status");
   const ctlBar = root.append("div").attr("class", "tree-controls");
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   const STATE_FILL = { ok: "var(--rec)", warn: "var(--parity)", bad: "var(--fail)" };

@@ -71,12 +71,17 @@ th { font-family: var(--sans); font-size: 12px; text-transform: uppercase; lette
 .bar { display: inline-block; height: 8px; background: var(--data); border-radius: 2px; margin-left: 6px; vertical-align: 0; }
 td.na { color: var(--muted); }
 footer { text-align: center; font: 12px var(--mono); color: var(--muted); padding: 24px; }
+.svg-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 @media (max-width: 600px) {
   h1 { font-size: 30px; }
+  main { padding: 0 12px 64px; }
+  .viz, .rmw { padding: 12px 10px; }
   .top { flex-direction: column; align-items: flex-start; gap: 4px; padding: 8px 14px; }
   .brand { white-space: nowrap; }
   .top nav { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .top nav a { margin-left: 0; font-size: 11.5px; }
+  .svg-scroll { padding-bottom: 4px; }
+  .svg-scroll svg { width: max(100%, var(--min-w, 540px)); }
 }
 .disk.rebuilding .disk-body { stroke: var(--data); stroke-width: 2; stroke-dasharray: 6 3; }
 .cell.empty text { fill: var(--muted); }

@@ -46,7 +46,9 @@ export function arrayView(el, level, n) {
     .html(k => `<i class="sw ${k}"></i>${LEGEND_ITEMS[k]}`);
 
   const W = LEFT + n * CW + (n - 1) * GAP, H = TOP + stripes * (CH + VGAP) + 10 + (ioDemo ? 20 : 0);
-  const svg = d3.select(el).append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.25 + "px");
+  const svg = d3.select(el).append("div").attr("class", "svg-scroll")
+    .append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.25 + "px")
+    .style("--min-w", `${Math.min(W, 540)}px`);
   const explain = d3.select(el).append("div").attr("class", "explain");
   const x = d => LEFT + d * (CW + GAP), y = s => TOP + s * (CH + VGAP);
 

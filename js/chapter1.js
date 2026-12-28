@@ -15,7 +15,7 @@ function lbaView(el) {
     bar.append("button").text(label).on("click", () => { mode = k; sel = Math.min(sel, maxLba() - 1); render(); })
   );
   const legend = root.append("div").attr("class", "legend");
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   const maxLba = () => 12;
@@ -121,7 +121,7 @@ function stripeView(el) {
   const legend = root.append("div").attr("class", "legend");
   legend.selectAll("span").data([["data", "file chunk"]]).join("span")
     .html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render(animate) {
@@ -207,7 +207,7 @@ function mirrorView(el) {
   legend.selectAll("span").data([["data", "primary copy"], ["mirror", "mirror copy"]]).join("span")
     .html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
 
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   let vals = [0x4a, 0x91, 0xc3];
@@ -336,7 +336,7 @@ function xorBitGrid(el) {
   legend.selectAll("span").data([["data", "data bit (click to flip)"], ["parity", "parity bit P"], ["rec", "reconstructed bit"]]).join("span")
     .html(([c, l]) => `<i class="sw ${c}"></i>${l}`);
 
-  const svgWrap = root.append("div");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render() {
@@ -446,7 +446,7 @@ function twoEqView(el) {
   const status = bar.append("span").attr("class", "status");
 
   const sliderRow = root.append("div").attr("class", "tree-controls");
-  const boxWrap = root.append("div");
+  const boxWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render() {
