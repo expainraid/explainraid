@@ -117,7 +117,7 @@
     <label>Disks <input type="range" id="cmpN" min="2" max="12" value="6"><output id="cmpNv">6</output></label>
     <label>Disk size <select id="cmpS"><option>1</option><option>4</option><option selected>8</option><option>16</option><option>24</option></select> TB</label>
   </div>
-  <div id="cmpTable"></div>
+  <div class="table-wrap" id="cmpTable"></div>
   <p class="note">IOPS factors are idealized: they assume each disk delivers R random IOPS and ignore caches and controllers. The write factor is <code>n·R / penalty</code>.</p>
 </section>
 </main>
