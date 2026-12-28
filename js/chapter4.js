@@ -382,10 +382,11 @@ function mixedIopsView(el) {
     const w = writePct / 100, r = 1 - w;
     const raw = n * R;
     const g50 = bestGroups(n, 3), g60 = bestGroups(n, 4);
+    const r10ok = n >= 4 && n % 2 === 0;
     const levels = [
       { name: "RAID 0", pen: 1, col: "var(--data)", ok: n >= 2, req: "needs ≥ 2 disks" },
       { name: `RAID 1 (${n}-way)`, pen: n, col: "var(--mirror)", ok: n >= 2, req: "needs ≥ 2 disks" },
-      { name: "RAID 10", pen: 2, col: "var(--rec)", ok: n >= 4 && n % 2 === 0, req: "needs ≥ 4 even disks" },
+      { name: r10ok ? `RAID 10 (${n / 2}×2)` : "RAID 10", pen: 2, col: "var(--rec)", ok: r10ok, req: "needs ≥ 4 even disks" },
       { name: "RAID 5", pen: 4, col: "var(--parity)", ok: n >= 3, req: "needs ≥ 3 disks" },
       { name: g50 ? `RAID 50 (${g50[0]}×${g50[1]})` : "RAID 50", pen: 4, col: "var(--parity)", op: 0.72, ok: !!g50, req: "needs ≥ 2 groups of ≥ 3 disks" },
       { name: "RAID 6", pen: 6, col: "var(--q)", ok: n >= 4, req: "needs ≥ 4 disks" },
