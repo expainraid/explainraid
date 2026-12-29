@@ -89,12 +89,14 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
 - 8.2 Common misconceptions checklist
 
 ## 9. From RAID to ZFS
-- 9.1 What RAID issues ZFS solves (and why block-layer RAID couldn't): the 3-layer blindness problem (write hole, blind parity checks, rebuilding empty space, alignment bugs)
-  [V] Side-by-side interactive comparison (Classic 3-layer stack vs ZFS unified pool) under power cut, silent bit flip, and disk failure
-- 9.2 ZFS concepts mapped to RAID (familiar vs new): vdevs (`mirror`, `raidz1/2/3`) and zpool striping vs datasets/ZVOLs, Copy-on-Write (CoW), Merkle-tree checksums, dynamic stripes, and allocated-only resilvering
-  [V] Interactive concept mapper: click a classic RAID concept (`RAID 10`, `RAID 50`, `Partition`, `Rebuild`, `BBU`) to highlight its ZFS counterpart on a live zpool diagram
-- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z: how self-contained full-stripe writes eliminate RMW and the write hole — and the trade-offs (small-block padding overhead, ~1-disk random IOPS per RAID-Z vdev)
-  [V] Interactive block-writer comparing 4 KB / 16 KB / 128 KB writes on 5-disk RAID 5 vs 5-disk RAID-Z1
+- 9.1 What RAID issues ZFS solves (collapsing the 3-layer stack): how merging Filesystem + Volume Manager + RAID into one allocator resolves the 7.2 blind walls (atomic CoW commit, self-healing checksums, allocated-only resilvering, no fixed partitions)
+  [V] Side-by-side interactive resolution (Classic 3-layer stack vs ZFS unified pool) under delete+rebuild, power cut, and silent bit flip
+- 9.2 ZFS concepts mapped to RAID (familiar vs new): vdevs (`mirror`, `raidz1/2/3`) and zpool striping vs datasets/ZVOLs, Copy-on-Write (CoW), Merkle-tree checksums, allocated-only resilvering, and the vdev immutability trap (no in-place RAID-Z1 → Z2 reshape or RAID-Z vdev removal)
+  [V] Interactive concept mapper: click a classic RAID concept (`RAID 10`, `RAID 50`, `Partition`, `Rebuild`, `BBU`, `Reshape`) to highlight its ZFS counterpart on a live zpool diagram
+- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z: how self-contained full-stripe writes eliminate RMW and the write hole — and the catches (4 KB small-block 1D+1P = 50% efficiency trap, ~1-disk random IOPS per RAID-Z vdev)
+  [V] Interactive block-writer comparing 4 KB / 16 KB / 128 KB writes on 5-disk RAID 5 vs 5-disk RAID-Z1 (showing I/O count, parity layout, and actual space efficiency)
+- 9.4 ZFS strengths, weaknesses & when classic RAID still wins: balanced trade-offs (integrity, snapshots, compression, fast resilver vs RAM appetite, ~80% headroom/fragmentation, rigid reshaping, single-vdev IOPS, out-of-tree Linux CDDL module)
+  [V] Interactive constraint picker showing where ZFS wins vs where classic `mdadm` + ext4/XFS still fits better
 
 ## 10. ZFS Deep Dive
 - 10.1 Pool topology & vdev design rules: why losing any single vdev loses the entire zpool; mirrors vs RAID-Z1/Z2/Z3; random IOPS scaling by vdev count; expanding pools (adding vdevs vs RAID-Z expansion)
