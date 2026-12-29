@@ -10,7 +10,7 @@
 </head>
 <body>
 <header class="top">
-  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <b>Glossary</b></span></span>
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <a href="chapter9.html">Ch 9</a> · <b>Glossary</b></span></span>
   <nav>
     <a href="#a-l">A–L</a><a href="#m-r">M–R</a><a href="#s-z">S–Z</a>
   </nav>
@@ -20,7 +20,7 @@
 <section class="intro">
   <p class="kicker">Reference</p>
   <h1>Glossary of acronyms</h1>
-  <p class="lede">Every storage and reliability acronym introduced across Chapters 1–7, with its expansion, plain-English meaning, and the chapter where it first appears.</p>
+  <p class="lede">Every storage, RAID, reliability, and ZFS acronym introduced across the chapters, with its expansion, plain-English meaning, and the chapter where it first appears.</p>
 </section>
 
 <section id="a-l" class="level">
@@ -29,10 +29,14 @@
     <table>
       <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
       <tr><td><b>AFR</b></td><td>Annualized Failure Rate</td><td>Fraction of drives expected to fail per year (e.g. 2% AFR ≈ <code>MTBF = 438,000 h</code>).</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>ARC</b></td><td>Adaptive Replacement Cache</td><td>ZFS's self-tuning RAM read cache that balances recently used and frequently used blocks.</td><td><a href="chapter9.html#tradeoffs">Ch 9.4</a></td></tr>
+      <tr><td><b>ashift</b></td><td>Allocation Shift</td><td>ZFS vdev property setting minimum sector alignment as <code>2^ashift</code> bytes (e.g. <code>ashift=12</code> → 4 KB sectors); permanent at vdev creation.</td><td><a href="chapter9.html#mapping">Ch 9.2–9.3</a></td></tr>
       <tr><td><b>BBU</b></td><td>Battery-Backed Unit</td><td>Battery on a hardware RAID controller that keeps dirty write-cache RAM alive across a power outage to close the write hole.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a></td></tr>
       <tr><td><b>CCTL</b></td><td>Command Completion Time Limit</td><td>Hitachi/Toshiba name for capping internal drive error-recovery retries (~7 s) so RAID does not drop the disk.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
-      <tr><td><b>CoW</b></td><td>Copy-on-Write</td><td>Writing modified data and parity to free space as a new stripe before atomically flipping the pointer (ZFS, Btrfs) — eliminates the write hole.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a></td></tr>
+      <tr><td><b>CDDL</b></td><td>Common Development and Distribution License</td><td>Open-source license of OpenZFS; incompatible with GPLv2, which keeps ZFS out of the mainline Linux kernel.</td><td><a href="chapter9.html#tradeoffs">Ch 9.4</a></td></tr>
+      <tr><td><b>CoW</b></td><td>Copy-on-Write</td><td>Writing modified data and parity to free space as a new stripe before atomically flipping the pointer (ZFS, Btrfs) — eliminates the write hole.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a>, <a href="chapter9.html#why-zfs">9.1</a></td></tr>
       <tr><td><b>CRC</b></td><td>Cyclic Redundancy Check</td><td>Fast error-detecting checksum attached to blocks to detect silent data corruption (bit rot).</td><td><a href="chapter6.html#bitrot">Ch 6.3</a></td></tr>
+      <tr><td><b>DKMS</b></td><td>Dynamic Kernel Module Support</td><td>Linux framework that automatically rebuilds out-of-tree kernel modules like OpenZFS on kernel upgrades.</td><td><a href="chapter9.html#tradeoffs">Ch 9.4</a></td></tr>
       <tr><td><b>EC</b></td><td>Erasure Coding</td><td>Distributed Reed–Solomon generalization (<code>k + m</code>) spreading data and parity chunks across independent servers/racks.</td><td><a href="chapter7.html#erasure">Ch 7.3</a></td></tr>
       <tr><td><b>ECC</b></td><td>Error-Correcting Code</td><td>Redundant bits stored with data to detect and fix bit errors (built into modern drives; used externally in RAID 2).</td><td><a href="index.html#raid234">Ch 2.3</a></td></tr>
       <tr><td><b>ERC</b></td><td>Error Recovery Control</td><td>Seagate name for Time-Limited Error Recovery (see <b>TLER</b>).</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
@@ -83,15 +87,19 @@
       <tr><td><b>TBW</b></td><td>Terabytes Written</td><td>Rated lifetime flash write endurance of an SSD before cell wear causes unrecoverable errors.</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
       <tr><td><b>TLER</b></td><td>Time-Limited Error Recovery</td><td>Western Digital feature (see <b>ERC</b>, <b>CCTL</b>) limiting internal sector-retry stalls to ~7 s so RAID handles recovery.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
       <tr><td><b>TRIM</b></td><td>Block Discard Command (ATA/NVMe)</td><td>Tells an SSD which logical blocks are free so its garbage collector avoids copying dead data (lowers WAF).</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
+      <tr><td><b>TXG</b></td><td>Transaction Group</td><td>ZFS batch of pending CoW writes flushed sequentially and committed atomically to disk every few seconds.</td><td><a href="chapter9.html#mapping">Ch 9.2</a></td></tr>
       <tr><td><b>URE</b></td><td>Unrecoverable Read Error</td><td>A sector a drive cannot read even after internal ECC and retries (rated e.g. 1 per 10¹⁴–10¹⁶ bits read).</td><td><a href="index.html#raid5">Ch 2.4</a>, <a href="chapter5.html#ure">5.3</a></td></tr>
+      <tr><td><b>vdev</b></td><td>Virtual Device</td><td>ZFS redundancy group of physical disks (<code>mirror</code>, <code>raidz1</code>, <code>raidz2</code>, or <code>raidz3</code>) striped inside a <code>zpool</code>.</td><td><a href="chapter9.html#mapping">Ch 9.2</a></td></tr>
       <tr><td><b>WAF</b></td><td>Write Amplification Factor</td><td>Ratio of physical flash bytes written internally by an SSD to logical bytes written by the host.</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
       <tr><td><b>XOR</b></td><td>Exclusive OR (<code>⊕</code>)</td><td>Bitwise binary operation that is self-inverting (<code>a ⊕ a = 0</code>), forming the basis of single parity <code>P</code> in RAID 4/5/6.</td><td><a href="chapter1.html#parity">Ch 1.4</a>, <a href="index.html#raid5">2.4</a></td></tr>
-      <tr><td><b>ZFS</b></td><td>Zettabyte File System</td><td>Integrated Copy-on-Write filesystem and volume manager with end-to-end checksums and variable-width RAID-Z stripes.</td><td><a href="chapter7.html#three-layer">Ch 7.2</a></td></tr>
+      <tr><td><b>ZFS</b></td><td>Zettabyte File System</td><td>Integrated Copy-on-Write filesystem and volume manager with end-to-end checksums and variable-width RAID-Z stripes.</td><td><a href="chapter7.html#three-layer">Ch 7.2</a>, <a href="chapter9.html#why-zfs">9.1</a></td></tr>
+      <tr><td><b>zpool</b></td><td>ZFS Storage Pool</td><td>Top-level ZFS container that dynamically stripes data across one or more <code>vdevs</code> and serves datasets/ZVOLs.</td><td><a href="chapter9.html#mapping">Ch 9.2</a></td></tr>
+      <tr><td><b>ZVOL</b></td><td>ZFS Volume</td><td>Thin-provisioned virtual block device carved out of a <code>zpool</code> (for VMs, iSCSI, or swap), inheriting ZFS checksums and snapshots.</td><td><a href="chapter9.html#mapping">Ch 9.2</a></td></tr>
     </table>
   </div>
 </section>
 </main>
 
-<footer>ExplainRAID · glossary · <a href="chapter7.html">← Chapter 7: Implementations</a></footer>
+<footer>ExplainRAID · glossary · <a href="chapter9.html">← Chapter 9: From RAID to ZFS</a></footer>
 </body>
 </html>

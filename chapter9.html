@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 9: From RAID to ZFS</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <b>Ch 9</b> · <a href="glossary.html">Glossary</a></span></span>
+  <nav>
+    <a href="#why-zfs">Why ZFS</a><a href="#mapping">RAID → ZFS</a><a href="#raidz">RAID 5 vs RAID-Z</a><a href="#tradeoffs">Strengths &amp; Limits</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 9</p>
+  <h1>From RAID to ZFS</h1>
+  <p class="lede">Chapters 1–7 exposed three structural limits of block-layer RAID — the write hole, silent bit rot, and full-disk rebuilds of empty space. <b>ZFS</b> solves them not with a cleverer RAID card, but by collapsing <b>RAID, volume manager, and filesystem</b> into one allocator.</p>
+</section>
+
+<section id="why-zfs" class="level">
+  <h2><span class="tag">9.1</span> What RAID issues ZFS solves (collapsing the 3-layer stack)</h2>
+  <p>In Section 7.2 we saw why the classic <code>Filesystem → LVM → Block RAID</code> stack fails: each layer only sees opaque blocks below it. ZFS eliminates those walls by putting the filesystem's block allocator directly in charge of redundancy and checksums:</p>
+  <ul class="facts">
+    <li><b>Allocated-only resilvering:</b> because ZFS knows which blocks belong to live files, replacing a disk in a 20%-full 16 TB array copies ~3.2 TB instead of all 16 TB.</li>
+    <li><b>Zero write hole:</b> every modification is written Copy-on-Write (CoW) as a new self-contained stripe into free space, then committed atomically — live stripes are never overwritten in place.</li>
+    <li><b>Self-healing checksums:</b> every parent pointer stores a checksum of its child block, so silent bit rot is caught on read and healed automatically from parity or mirrors.</li>
+    <li><b>No fixed partitions:</b> multiple filesystems (<b>datasets</b>) draw dynamically from one shared storage pool.</li>
+  </ul>
+  <p class="viz-caption"><b>Trigger each failure or operational event</b> to compare how the classic 3-layer stack vs a unified ZFS pool handles it.</p>
+  <div class="viz" id="collapse-viz"></div>
+</section>
+
+<section id="mapping" class="level">
+  <h2><span class="tag">9.2</span> ZFS concepts mapped to RAID (familiar vs new)</h2>
+  <p>If you know nested RAID from Chapter 3, you already know half of ZFS's topology — the rest comes from unifying the filesystem above it:</p>
+  <ul class="facts">
+    <li><b>Virtual device (<code>vdev</code>):</b> a redundancy group of physical disks — <code>mirror</code> (RAID 1), <code>raidz1</code> (single parity, like RAID 5), <code>raidz2</code> (dual parity, like RAID 6), or <code>raidz3</code> (triple parity).</li>
+    <li><b>Storage pool (<code>zpool</code>):</b> dynamically stripes data across one or more <code>vdevs</code>. A pool of mirrored vdevs is conceptually <b>RAID 10</b>; a pool of RAID-Z1/Z2 vdevs is conceptually <b>RAID 50 / 60</b>.</li>
+    <li><b>Datasets &amp; ZFS Volumes (<code>ZVOLs</code>):</b> thin-provisioned filesystems (datasets) or virtual block devices (ZVOLs) carved out of the <code>zpool</code> with per-dataset compression, quotas, and instant snapshots — replacing rigid partitions and LVM volumes.</li>
+    <li><b>Transaction Groups (<code>TXGs</code>) &amp; Merkle-tree checksums:</b> writes batch in RAM and flush sequentially as atomic CoW trees where every parent block hashes its children (Chapter 10.2).</li>
+    <li><b>Resilvering:</b> ZFS's name for rebuilding a replacement disk — walking the metadata tree to copy only allocated blocks.</li>
+  </ul>
+  <p class="viz-caption"><b>Click a classic RAID concept</b> to highlight its ZFS counterpart on the pool diagram and see what genuinely changes.</p>
+  <div class="viz" id="map-viz"></div>
+  <div class="aside">
+    <p><b>The biggest mental-model trap for <code>mdadm</code> users: vdev immutability.</b> In Linux <code>md</code>, you can freely reshape an array (add one disk to RAID 5 or migrate RAID 1 → RAID 5). In ZFS, <b>vdev topology is largely fixed at creation</b>: you can always add <i>new</i> vdevs to grow a pool (and OpenZFS 2.3+ supports single-disk RAID-Z width expansion), but you cannot convert <code>raidz1</code> into <code>raidz2</code> in place, cannot remove a RAID-Z vdev from a pool, and cannot change sector alignment (<code>ashift</code>) later.</p>
+  </div>
+</section>
+
+<section id="raidz" class="level">
+  <h2><span class="tag">9.3</span> Fixed-width RAID 5 vs Variable-width RAID-Z</h2>
+  <p>Classic RAID 5 slices every disk into <b>fixed-size chunks</b> (e.g. 64 KB) arranged into fixed-width stripes. Updating 4 KB inside an existing stripe forces a 4-I/O Read-Modify-Write (RMW) and opens the write hole.</p>
+  <p><b>RAID-Z</b> abandons fixed stripe widths. Because ZFS allocates each logical block fresh into free space, <b>every single block is written as its own variable-width full stripe</b> — zero reads, zero RMW, and zero write hole. That elegance introduces two subtle trade-offs developers must know:</p>
+  <ul class="facts">
+    <li><b>Small-block efficiency catch:</b> on 4 KB physical sectors (<code>ashift=12</code>), a 4 KB write on a 5-disk <code>raidz1</code> writes <code>1 data + 1 parity = 2 sectors</code> — <b>50% efficiency</b> (mirror overhead), not 80%! Only larger blocks (≥ 16 KB here) span all 4 data disks + 1 parity disk to reach 80%.</li>
+    <li><b>Single-vdev random IOPS ceiling:</b> because even small reads/writes coordinate across a vdev's parity layout, one RAID-Z vdev delivers roughly <b>1 disk's random IOPS</b> regardless of disk count — random IOPS scales with the <i>number of vdevs</i>, not disks inside one RAID-Z.</li>
+  </ul>
+  <p class="viz-caption"><b>Pick a write size (4 KB, 16 KB, or 128 KB)</b> on 5 disks (4 KB sectors) to compare physical I/Os, write-hole exposure, and real space efficiency on RAID 5 vs RAID-Z1.</p>
+  <div class="viz" id="raidz-viz"></div>
+</section>
+
+<section id="tradeoffs" class="level">
+  <h2><span class="tag">9.4</span> ZFS strengths, weaknesses &amp; when classic RAID still wins</h2>
+  <p>ZFS is not a drop-in upgrade in every environment. Its unified CoW design brings major integrity and operational wins, paired with real resource and flexibility costs:</p>
+  <ul class="facts">
+    <li><b>Where ZFS wins:</b> zero write hole without BBU hardware, end-to-end self-healing checksums, allocated-only resilvering, instant zero-cost CoW snapshots and incremental replication, and inline LZ4/ZSTD compression.</li>
+    <li><b>Where ZFS hurts:</b> heavy RAM appetite for its <b>Adaptive Replacement Cache (ARC)</b>; CoW fragmentation that degrades performance past <b>~80% pool fullness</b>; rigid topology reshaping and no shrinking; ~1-disk random IOPS per RAID-Z vdev (heavy random workloads need mirror vdevs); and on Linux, an out-of-tree kernel module under the <b>Common Development and Distribution License (CDDL)</b> built via <b>Dynamic Kernel Module Support (DKMS)</b>.</li>
+  </ul>
+  <p class="viz-caption"><b>Toggle your real-world constraints</b> to see whether ZFS or classic Linux <code>mdadm</code> + ext4/XFS fits better — and why.</p>
+  <div class="viz" id="fit-viz"></div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 9 draft · <a href="chapter7.html">← Chapter 7: Implementations</a> · <a href="glossary.html">Glossary →</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter9.js"></script>
+</body>
+</html>
