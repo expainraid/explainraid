@@ -243,17 +243,27 @@ function conceptMapView(el) {
 // --- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z1 ---
 function raidzView(el) {
   let writeKB = 16; // 4 | 16 | 128 | 129
+  let compress = false; // false = OFF, true = ON (LZ4)
   const sizes = [4, 16, 128, 129];
 
   const root = d3.select(el);
   const bar = root.append("div").attr("class", "toolbar");
   const btns = sizes.map(sz => bar.append("button").text(`${sz} KB write`).on("click", () => { writeKB = sz; render(true); }));
   const status = bar.append("span").attr("class", "status");
+
+  const ctl = root.append("div").attr("class", "tree-controls");
+  ctl.append("span").attr("class", "lvl-tag").text("ZFS compression:");
+  const cOffBtn = ctl.append("button").attr("class", "mini-btn").text("OFF").on("click", () => { compress = false; render(true); });
+  const cOnBtn = ctl.append("button").attr("class", "mini-btn").text("ON (LZ4)").on("click", () => { compress = true; render(true); });
+  const bpInfo = ctl.append("span").attr("class", "lvl-count");
+
   const svgWrap = root.append("div").attr("class", "svg-scroll");
   const explain = root.append("div").attr("class", "explain");
 
   function render(animate) {
     btns.forEach((b, i) => b.classed("active", sizes[i] === writeKB));
+    cOffBtn.classed("active", !compress);
+    cOnBtn.classed("active", compress);
     svgWrap.html("");
 
     // 5 disks, 4 KB physical sectors (ashift=12). Every 4 KB sector block takes STEP_MS to read or write.
@@ -275,29 +285,42 @@ function raidzView(el) {
               labels: ["D0: 16×4K W", "D1: 16×4K W", "D2: 16R + 1W", "D3: 16×4K R", "P: 16×4K W"] };
 
     const rz = writeKB === 4
-      ? { io: "2 writes (0 reads)", hole: "NO WRITE HOLE", eff: "50% (1D+1P!)", writeBlks: 1,
+      ? { io: "2 writes (0 reads)", hole: "NO WRITE HOLE", eff: "50% (1D+1P)", writeBlks: 1,
+          bp: "lsize = 4 KB → psize = 4 KB (min 1 sector)",
           cols: ["var(--data)", "var(--parity)", null, null, null], labels: ["D: 1×4K", "P: 1×4K", "free", "free", "free"] }
       : writeKB === 16
         ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (4D+1P)", writeBlks: 1,
+            bp: compress ? "lsize = 16 KB → psize = 16 KB (incompressible data)" : "lsize = 16 KB → psize = 16 KB (1 record)",
             cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 1×4K", "D1: 1×4K", "D2: 1×4K", "D3: 1×4K", "P: 1×4K"] }
         : writeKB === 128
           ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (32D+8P)", writeBlks: 8,
+              bp: compress ? "lsize = 128 KB → psize = 128 KB (incompressible data)" : "lsize = 128 KB → psize = 128 KB (1 record)",
               cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 8×4K", "D1: 8×4K", "D2: 8×4K", "D3: 8×4K", "P: 8×4K"] }
-          : { io: "2 records (0 reads)", hole: "NO WRITE HOLE", eff: "40% uncomp. (2×128K!)", writeBlks: 16,
-              // For 129 KB uncompressed: Rec 0 = 8 tiles/disk live; Rec 1 = tile 8 on disk 0 holds 1 KB live, remaining 31 data tiles are zero-pad (faded) + 8 parity tiles!
-              padFrom: [9, 8, 8, 8, 16],
-              cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"],
-              labels: ["D0: 9 live+7 pad", "D1: 8 live+8 pad", "D2: 8 live+8 pad", "D3: 8 live+8 pad", "P: 16×4K (2 rec)"] };
+          : !compress
+            ? { io: "2 records (0 reads)", hole: "NO WRITE HOLE", eff: "40% (64D+16P)", writeBlks: 16,
+                bp: "Rec 0: lsize 128K → psize 128K · Rec 1: lsize 128K → psize 128K",
+                // Rec 0 = 8 tiles/disk live; Rec 1 = tile 8 on disk 0 holds 1 KB live, remaining 31 data tiles are zero-pad (faded) + 8 parity tiles
+                padFrom: [9, 8, 8, 8, 16],
+                cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"],
+                labels: ["D0: 9 live+7 pad", "D1: 8 live+8 pad", "D2: 8 live+8 pad", "D3: 8 live+8 pad", "P: 16×4K (2 rec)"] }
+            : { io: "2 records (0 reads)", hole: "NO WRITE HOLE", eff: "77% (33D+9P)", writeBlks: 9,
+                bp: "Rec 0: 128K → 128K · Rec 1: lsize 128K → psize 4K (zeros collapsed)",
+                writePerDisk: { 0: 9, 1: 8, 2: 8, 3: 8, 4: 9 },
+                cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"],
+                labels: ["D0: 8+1×4K", "D1: 8×4K", "D2: 8×4K", "D3: 8×4K", "P: 8+1×4K"] };
 
+    bpInfo.text(rz.bp);
+
+    const rzHasSplit = writeKB === 129;
     const W = 680, cw = 114, gap = 14, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
-    const COLS = 4, PAD_X = 7, TG = 3, TH = 12;
+    const COLS = 4, PAD_X = 7, TG = 3, TH = 12, REC_GAP = 8;
     const TW = (cw - 2 * PAD_X - (COLS - 1) * TG) / COLS;
-    const cardH = maxBlks => {
+    const cardH = (maxBlks, hasSplit = false) => {
       const rows = Math.max(1, Math.ceil(maxBlks / COLS));
-      return 30 + rows * TH + (rows - 1) * TG + 8;
+      return 30 + rows * TH + (rows - 1) * TG + (hasSplit ? REC_GAP : 0) + 8;
     };
     const r5Bh = cardH(Math.max(r5.readBlks, r5.writeBlks));
-    const rzBh = cardH(rz.writeBlks);
+    const rzBh = cardH(rz.writeBlks, rzHasSplit);
     const r5BusY = 36, r5DiskY = 62;
     const y2Hdr = r5DiskY + r5Bh + 34, rzBusY = y2Hdr + 19, rzDiskY = rzBusY + 26;
     const H = rzDiskY + rzBh + 34;
@@ -324,11 +347,12 @@ function raidzView(el) {
     };
 
     // Draw fixed-size 4 KB sector tiles (always 4 per row = 1/4 disk width), adding rows as needed
-    const drawTiles = (x, y, count, fillCol, startDelay, animateFlag, padFrom = Infinity) => {
+    const drawTiles = (x, y, count, fillCol, startDelay, animateFlag, padFrom = Infinity, hasSplit = false) => {
       const topY = y + 30;
       for (let k = 0; k < count; k++) {
         const r = Math.floor(k / COLS), c = k % COLS;
-        const tx = x + PAD_X + c * (TW + TG), ty = topY + r * (TH + TG);
+        const tx = x + PAD_X + c * (TW + TG);
+        const ty = topY + r * (TH + TG) + (hasSplit && r >= 2 ? REC_GAP : 0);
         const isPad = k >= padFrom;
         const tile = svg.append("rect").attr("x", tx).attr("y", ty)
           .attr("width", animateFlag ? 0 : TW).attr("height", TH).attr("rx", 2)
@@ -397,15 +421,24 @@ function raidzView(el) {
     }
 
     // --- Panel 2: RAID-Z1 ---
+    const rzWarn = writeKB === 4 || (writeKB === 129 && !compress);
 
     svg.append("text").attr("x", x0).attr("y", y2Hdr).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
-      .text("RAID-Z1 (variable-width CoW stripe — fresh free space)");
+      .text(compress ? "RAID-Z1 (variable-width CoW · LZ4 compression ON)" : "RAID-Z1 (variable-width CoW · compression OFF)");
     const rzBadge = svg.append("text").attr("x", W - x0).attr("y", y2Hdr).attr("text-anchor", "end")
-      .style("font", "600 11px var(--mono)").attr("fill", writeKB === 4 || writeKB === 129 ? "var(--parity)" : "var(--rec)")
+      .style("font", "600 11px var(--mono)").attr("fill", rzWarn ? "var(--parity)" : "var(--rec)")
       .text(`${rz.io} · ${rz.eff}`);
 
     svg.append("line").attr("x1", x0 + cw / 2).attr("x2", W - x0 - cw / 2).attr("y1", rzBusY).attr("y2", rzBusY)
       .attr("stroke", "#d5d3ca").attr("stroke-width", 2);
+
+    if (rzHasSplit) {
+      const topY = rzDiskY + 30;
+      svg.append("text").attr("x", x0 - 6).attr("y", topY + 16.5).attr("text-anchor", "end")
+        .style("font", "600 9.5px var(--mono)").attr("fill", "var(--muted)").text("R0");
+      svg.append("text").attr("x", x0 - 6).attr("y", compress ? topY + 47 : topY + 54.5).attr("text-anchor", "end")
+        .style("font", "600 9.5px var(--mono)").attr("fill", compress ? "var(--rec)" : "var(--parity)").text("R1");
+    }
 
     for (let d = 0; d < n; d++) {
       const x = x0 + d * (cw + gap), cx = x + cw / 2;
@@ -422,14 +455,23 @@ function raidzView(el) {
       svg.append("text").attr("x", cx).attr("y", rzDiskY + 24).attr("text-anchor", "middle")
         .style("font", "600 10.5px var(--mono)").attr("fill", col || "var(--muted)").text(rz.labels[d]);
 
+      if (rzHasSplit) {
+        const topY = rzDiskY + 30;
+        const splitY = topY + 2 * TH + TG + (TG + REC_GAP) / 2;
+        svg.append("line").attr("x1", x + PAD_X).attr("x2", x + cw - PAD_X).attr("y1", splitY).attr("y2", splitY)
+          .attr("stroke", "#d5d3ca").attr("stroke-dasharray", "3 2").attr("stroke-width", 1);
+      }
+
       if (col) {
-        if (animate) pulseArrows(cx, rzBusY + 2, rzDiskY - 2, "var(--ink)", 0, rz.writeBlks, STEP_MS);
-        drawTiles(x, rzDiskY, rz.writeBlks, col, 0, animate, rz.padFrom ? rz.padFrom[d] : Infinity);
+        const wCnt = rz.writePerDisk ? (rz.writePerDisk[d] ?? rz.writeBlks) : rz.writeBlks;
+        if (animate) pulseArrows(cx, rzBusY + 2, rzDiskY - 2, "var(--ink)", 0, wCnt, STEP_MS);
+        drawTiles(x, rzDiskY, wCnt, col, 0, animate, rz.padFrom ? rz.padFrom[d] : Infinity, rzHasSplit);
       }
     }
 
     if (animate) {
-      rzBadge.text(`Writing ${rz.writeBlks}×4K/disk (0 reads)...`)
+      const wLabel = rz.writePerDisk ? `8–${rz.writeBlks}` : `${rz.writeBlks}`;
+      rzBadge.text(`Writing ${wLabel}×4K/disk (0 reads)...`)
         .transition().delay(rzWriteDur).duration(1).text(`✓ Done (${rzTot}s) · ${rz.eff}`);
     }
 
@@ -438,16 +480,25 @@ function raidzView(el) {
       .style("font", "600 10.8px var(--mono)").attr("fill", "var(--muted)")
       .text(`Each tile = one 4 KB sector (${STEP_MS} ms) · Green ↑ = read · Black ↓ = write  |  RAID 5: ${r5Tot}s vs RAID-Z1: ${rzTot}s`);
 
-    status.attr("class", "status " + (writeKB === 4 || writeKB === 129 ? "warn" : "ok"))
-      .text(writeKB === 4 ? "4 KB trap: 0 reads, but 50% efficiency!"
-        : writeKB === 129 ? "129 KB cliff: 2×128K records = 40% efficiency (uncompressed)!"
+    status.attr("class", "status " + (rzWarn ? "warn" : "ok"))
+      .text(writeKB === 4 ? "4 KB trap: 0 reads, 50% efficiency"
+        : writeKB === 129 && !compress ? "129 KB cliff: 40% (320 KB raw)"
+        : writeKB === 129 && compress ? "LZ4 tail: psize 4 KB → 77% (168 KB)"
         : `Full-width CoW stripe: ${rz.eff}`);
 
     const notes = {
-      4: "A 4 KB record (1 sector) on 5-disk RAID-Z1 avoids RAID 5's 4-I/O RMW and write hole (only 2 writes, finishes 2× sooner!), BUT pays 1 parity sector for 1 data sector = 50% efficiency — mirror-level space overhead! That is why tiny-record workloads (e.g. 4–8 KB DBs) belong on ZFS mirror vdevs.",
-      16: "At 16 KB (4 × 4 KB sectors), RAID-Z1 writes 1 × 4 KB sector to each of the 5 disks in parallel with 0 reads (0.2s vs 1.6s for RAID 5's 4-sector read + 4-sector write RMW!) and reaches full 80% space efficiency.",
-      128: "At 128 KB (32 × 4 KB data sectors = 8 full-width stripes), RAID-Z1 writes 8 × 4 KB sectors sequentially to every disk in parallel (1.6s, zero reads, 80% efficiency) — while 64 KB-chunk RAID 5 must read 16 × 4 KB sectors from disks 2–3 before writing 16 × 4 KB sectors to disks 0, 1, and 4 (6.4s — 4× longer!).",
-      129: "Crossing recordsize (128 KB → 129 KB) triggers a sharp cliff in ZFS: once a file needs more than one record, EVERY record in that file is fixed at full recordsize (128 KB). Without compression, the extra 1 KB forces a second full 128 KB record padded with 127 KB of zeros (faded tiles above) — doubling raw space from 160 KB to 320 KB (only 129 / 320 = 40% efficiency!) and doubling write time to 3.2s. Enabling LZ4/ZSTD compression (on by default in modern OpenZFS) compresses those 127 KB of zeros back down to one 4 KB sector (1D + 1P = 8 KB tail, restoring ~77% efficiency), which is why compression should almost always stay enabled on ZFS.",
+      4: compress
+        ? "LZ4 compression is active (default since OpenZFS 2.2), but a 4 KB record already fits in 1 physical sector (ashift=12): ZFS cannot allocate less than one 4 KB sector, so physical size (psize) stays 4 KB (1D + 1P = 50% efficiency) even for compressible data."
+        : "A 4 KB single-record file (logical size lsize = physical size psize = 4 KB) on 5-disk RAID-Z1 avoids RAID 5's 4-I/O RMW and write hole (only 2 writes, finishes 2× sooner), BUT pays 1 parity sector for 1 data sector = 50% efficiency — mirror-level space overhead. That is why tiny-record workloads (e.g. 4–8 KB DBs) belong on ZFS mirror vdevs.",
+      16: compress
+        ? "LZ4 compresses each filesystem record independently before allocating disk sectors. Assuming incompressible user data (shown here), LZ4 aborts and stores the record raw (lsize = psize = 16 KB → 4D + 1P, 80%). Compressible data (text, JSON, logs) would shrink psize to 1–2 sectors — though shrinking below 16 KB also drops stripe width toward 50% parity overhead."
+        : "At 16 KB (1 record: lsize = psize = 16 KB = 4 × 4 KB sectors), RAID-Z1 writes 1 × 4 KB sector to each of the 5 disks in parallel with 0 reads (0.2s vs 1.6s for RAID 5's 4-sector read + 4-sector write RMW) and reaches full 80% space efficiency.",
+      128: compress
+        ? "LZ4 compresses each record independently. Assuming incompressible user data (e.g. encrypted or media bytes, shown here), ZFS stores the record raw (lsize = psize = 128 KB → 32D + 8P = 160 KB, 80%). For compressible data, psize shrinks to a multiple of 4 KB and RAID-Z1 writes fewer full-width stripes."
+        : "At 128 KB (1 full record: lsize = psize = 128 KB = 32 × 4 KB data sectors = 8 full-width stripes), RAID-Z1 writes 8 × 4 KB sectors sequentially to every disk in parallel (1.6s, zero reads, 80% efficiency) — while 64 KB-chunk RAID 5 must read 16 × 4 KB sectors from disks 2–3 before writing 16 × 4 KB sectors to disks 0, 1, and 4 (6.4s — 4× longer).",
+      129: compress
+        ? "With LZ4 compression ON (default since OpenZFS 2.2), Record 1 (R1) still has logical size lsize = 128 KB, but ZFS compresses the record's full payload (1 KB data + 127 KB trailing zeros) before allocating disk blocks. LZ4 collapses those 127 KB of zeros so Record 1's physical size shrinks to one 4 KB sector (psize = 4 KB) — a full 128 KB record does NOT have to be written to disk. RAID-Z1 allocates only 1D + 1P (8 KB) for R1 below the dashed split (total 33D + 9P = 168 KB raw → 129 / 168 ≈ 77% efficiency in 1.8s, assuming incompressible user data in R0)."
+        : "Crossing recordsize (128 KB → 129 KB) triggers a sharp cliff: once a file needs more than one record, EVERY record has logical size lsize = recordsize (128 KB). With compression OFF, physical size equals logical size (psize = lsize = 128 KB), so Record 1 (R1) physically writes all 1 KB of user data plus 127 KB of trailing zero-padding (faded tiles below the dashed split) — doubling raw space from 160 KB to 320 KB (129 / 320 = 40% efficiency) and doubling write time to 3.2s. Toggle Compression ON (LZ4) above to see how OpenZFS's default eliminates that zero-padding.",
     };
     explain.text(notes[writeKB]);
   }

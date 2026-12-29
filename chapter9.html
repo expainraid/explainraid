@@ -61,7 +61,7 @@
     <li><b>Small-record efficiency catch:</b> on 4 KB physical sectors (<code>ashift=12</code>), a 4 KB record on a 5-disk <code>raidz1</code> writes <code>1 data + 1 parity = 2 sectors</code> — <b>50% efficiency</b> (mirror overhead), not 80%! Only larger records (≥ 16 KB here) span all 4 data disks + 1 parity disk to reach 80%.</li>
     <li><b>Single-vdev random IOPS ceiling:</b> because even small reads/writes coordinate across a vdev's parity layout, one RAID-Z vdev delivers roughly <b>1 disk's random IOPS</b> regardless of disk count — random IOPS scales with the <i>number of vdevs</i>, not disks inside one RAID-Z.</li>
   </ul>
-  <p class="viz-caption"><b>Pick a write size (4 KB, 16 KB, 128 KB, or 129 KB)</b> on 5 disks (4 KB sectors) to compare physical I/Os, write-hole exposure, and real space efficiency on RAID 5 vs RAID-Z1.</p>
+  <p class="viz-caption"><b>Pick a write size (4 KB, 16 KB, 128 KB, or 129 KB)</b> and toggle <b>ZFS compression (OFF / ON)</b> on 5 disks (4 KB sectors) to compare physical I/Os, write-hole exposure, and real space efficiency on RAID 5 vs RAID-Z1.</p>
   <div class="viz" id="raidz-viz"></div>
 </section>
 
