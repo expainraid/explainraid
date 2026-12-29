@@ -259,12 +259,12 @@ function raidzView(el) {
     // 5 disks, 4 KB physical sectors (ashift=12). Every 4 KB sector block takes STEP_MS to read or write.
     const n = 5, STEP_MS = 200;
     const r5 = writeKB === 4
-      ? { io: "4 I/Os (RMW: 2R + 2W)", hole: "WRITE HOLE", readBlks: 1, writeBlks: 1,
+      ? { io: "4 I/Os (2R+2W)", hole: "WRITE HOLE", readBlks: 1, writeBlks: 1,
           readDisks: [0, 4], writeDisks: [0, 4], labels: ["D0: 1×4K", "idle", "idle", "idle", "P: 1×4K"] }
       : writeKB === 16
-        ? { io: "4 I/Os (RMW: 2R + 2W)", hole: "WRITE HOLE", readBlks: 4, writeBlks: 4,
+        ? { io: "4 I/Os (2R+2W)", hole: "WRITE HOLE", readBlks: 4, writeBlks: 4,
             readDisks: [0, 4], writeDisks: [0, 4], labels: ["D0: 4×4K", "idle", "idle", "idle", "P: 4×4K"] }
-        : { io: "5 I/Os (RCW: 2R + 3W)", hole: "WRITE HOLE", readBlks: 16, writeBlks: 16,
+        : { io: "5 I/Os (2R+3W)", hole: "WRITE HOLE", readBlks: 16, writeBlks: 16,
             readDisks: [2, 3], writeDisks: [0, 1, 4], labels: ["D0: 16×4K W", "D1: 16×4K W", "D2: 16×4K R", "D3: 16×4K R", "P: 16×4K W"] };
 
     const rz = writeKB === 4
@@ -378,7 +378,7 @@ function raidzView(el) {
     if (animate) {
       r5Badge.text(`Phase 1: reading ${r5.readBlks}×4K/disk...`)
         .transition().delay(r5ReadDur + 120).duration(1).text(`Phase 2: writing ${r5.writeBlks}×4K/disk...`)
-        .transition().delay(r5WriteDur).duration(1).text(`Done (${r5Tot}s) · ${r5.hole}`);
+        .transition().delay(r5WriteDur).duration(1).text(`Done (${r5Tot}s) · ${r5.io} · ${r5.hole}`);
     }
 
     // --- Panel 2: RAID-Z1 ---
