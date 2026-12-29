@@ -44,7 +44,7 @@ h3.sub { margin-top: 32px; }
 .toolbar .status { margin-left: auto; font-family: var(--mono); font-size: 13px; }
 .status.ok { color: var(--rec); } .status.warn { color: var(--parity); } .status.bad { color: var(--fail); }
 button { font: 13px var(--mono); padding: 6px 12px; border: 1px solid var(--ink); background: var(--surface); color: var(--ink); border-radius: 4px; cursor: pointer; }
-button:hover:not(:disabled) { background: var(--ink); color: var(--bg); }
+button:hover:not(:disabled) { background: #eae8e0; color: var(--ink); }
 button:disabled { opacity: .35; cursor: default; }
 .explain { font-family: var(--mono); font-size: 13px; min-height: 3.2em; margin-top: 10px; color: #3b3d40; white-space: pre-wrap; }
 
@@ -100,6 +100,7 @@ ol.calc { margin: 6px 0; padding-left: 22px; } ol.calc li { margin: 4px 0; }
 .ch-links a:hover { color: var(--ink); text-decoration: underline; }
 .inline-ctl { font-family: var(--mono); font-size: 13px; color: var(--muted); margin-left: auto; }
 button.active { background: var(--ink); color: var(--bg); }
+button.active:hover:not(:disabled) { background: #34363a; color: var(--bg); }
 .dual-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .subpanel { background: #fafaf7; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
 .subhead { display: flex; justify-content: space-between; align-items: center; font-family: var(--mono); font-size: 13px; margin-bottom: 6px; }
