@@ -276,11 +276,22 @@ function raidzView(el) {
         : { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (32D + 8P)", writeBlks: 8,
             cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 8×4K", "D1: 8×4K", "D2: 8×4K", "D3: 8×4K", "P: 8×4K"] };
 
-    const W = 680, H = 312;
-    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
-    const cw = 114, bh = 64, gap = 14, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
+    const W = 680, cw = 114, gap = 14, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
+    const COLS = 4, PAD_X = 7, TG = 3, TH = 12;
+    const TW = (cw - 2 * PAD_X - (COLS - 1) * TG) / COLS;
+    const cardH = maxBlks => {
+      const rows = Math.max(1, Math.ceil(maxBlks / COLS));
+      return 30 + rows * TH + (rows - 1) * TG + 8;
+    };
+    const r5Bh = cardH(Math.max(r5.readBlks, r5.writeBlks));
+    const rzBh = cardH(rz.writeBlks);
+    const r5BusY = 36, r5DiskY = 62;
+    const y2Hdr = r5DiskY + r5Bh + 34, rzBusY = y2Hdr + 19, rzDiskY = rzBusY + 26;
+    const H = rzDiskY + rzBh + 34;
 
-    // Pulse one arrow per block (or grouped cleanly for 16-block bursts) so transfer activity stays alive for the whole duration
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    // Pulse one arrow per block so transfer activity stays alive for the whole duration
     const pulseArrows = (x, yFrom, yTo, col, startDelay, count, stepMs) => {
       const link = svg.append("line").attr("x1", x).attr("x2", x).attr("y1", yFrom).attr("y2", yTo)
         .attr("stroke", col).attr("stroke-width", 2).attr("opacity", 0);
@@ -299,29 +310,23 @@ function raidzView(el) {
       }
     };
 
-    // Draw discrete 4 KB sector tiles inside a disk card (x, y, cw, bh)
+    // Draw fixed-size 4 KB sector tiles (always 4 per row = 1/4 disk width), adding rows as needed
     const drawTiles = (x, y, count, fillCol, startDelay, animateFlag) => {
-      const cols = count === 1 ? 1 : count <= 4 ? 4 : count <= 8 ? 4 : 8;
-      const rows = Math.ceil(count / cols);
-      const padX = 7, topY = y + 29, innerW = cw - 2 * padX, innerH = bh - 35;
-      const tg = 2.5;
-      const tw = (innerW - (cols - 1) * tg) / cols;
-      const th = (innerH - (rows - 1) * tg) / rows;
+      const topY = y + 30;
       for (let k = 0; k < count; k++) {
-        const r = Math.floor(k / cols), c = k % cols;
-        const tx = x + padX + c * (tw + tg), ty = topY + r * (th + tg);
+        const r = Math.floor(k / COLS), c = k % COLS;
+        const tx = x + PAD_X + c * (TW + TG), ty = topY + r * (TH + TG);
         const tile = svg.append("rect").attr("x", tx).attr("y", ty)
-          .attr("width", animateFlag ? 0 : tw).attr("height", th).attr("rx", 2)
+          .attr("width", animateFlag ? 0 : TW).attr("height", TH).attr("rx", 2)
           .attr("fill", fillCol);
         if (animateFlag) {
           tile.transition().delay(startDelay + k * STEP_MS).duration(STEP_MS * 0.9).ease(d3.easeLinear)
-            .attr("width", tw);
+            .attr("width", TW);
         }
       }
     };
 
     // --- Panel 1: RAID 5 ---
-    const r5BusY = 36, r5DiskY = 62;
     const r5ReadDur = r5.readBlks * STEP_MS;
     const r5WriteDur = r5.writeBlks * STEP_MS;
 
@@ -343,7 +348,7 @@ function raidzView(el) {
 
       svg.append("line").attr("x1", cx).attr("x2", cx).attr("y1", r5BusY).attr("y2", r5DiskY)
         .attr("stroke", "#e2e0d8").attr("stroke-width", 1.2);
-      svg.append("rect").attr("x", x).attr("y", r5DiskY).attr("width", cw).attr("height", bh).attr("rx", 5)
+      svg.append("rect").attr("x", x).attr("y", r5DiskY).attr("width", cw).attr("height", r5Bh).attr("rx", 5)
         .attr("fill", active ? "#fff" : "#f2f1ec").attr("stroke", active ? "#c9c7be" : "#dedcd4");
 
       svg.append("text").attr("x", cx).attr("y", r5DiskY + 13).attr("text-anchor", "middle")
@@ -373,7 +378,6 @@ function raidzView(el) {
     }
 
     // --- Panel 2: RAID-Z1 ---
-    const y2Hdr = 160, rzBusY = 179, rzDiskY = 205;
     const rzWriteDur = rz.writeBlks * STEP_MS;
 
     svg.append("text").attr("x", x0).attr("y", y2Hdr).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
@@ -391,7 +395,7 @@ function raidzView(el) {
 
       svg.append("line").attr("x1", cx).attr("x2", cx).attr("y1", rzBusY).attr("y2", rzDiskY)
         .attr("stroke", "#e2e0d8").attr("stroke-width", 1.2);
-      svg.append("rect").attr("x", x).attr("y", rzDiskY).attr("width", cw).attr("height", bh).attr("rx", 5)
+      svg.append("rect").attr("x", x).attr("y", rzDiskY).attr("width", cw).attr("height", rzBh).attr("rx", 5)
         .attr("fill", col ? "#fff" : "#fafaf7").attr("stroke", col ? "#c9c7be" : "#dedcd4")
         .attr("stroke-dasharray", col ? null : "4 3");
 
