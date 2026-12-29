@@ -371,14 +371,17 @@ function raidzView(el) {
       }
     }
 
+    const rzWriteDur = rz.writeBlks * STEP_MS;
+    const r5Tot = ((r5ReadDur + r5WriteDur) / 1000).toFixed(1);
+    const rzTot = (rzWriteDur / 1000).toFixed(1);
+
     if (animate) {
       r5Badge.text(`Phase 1: reading ${r5.readBlks}×4K/disk...`)
         .transition().delay(r5ReadDur + 120).duration(1).text(`Phase 2: writing ${r5.writeBlks}×4K/disk...`)
-        .transition().delay(r5WriteDur).duration(1).text(`${r5.io} · ${r5.hole}`);
+        .transition().delay(r5WriteDur).duration(1).text(`Done (${r5Tot}s) · ${r5.hole}`);
     }
 
     // --- Panel 2: RAID-Z1 ---
-    const rzWriteDur = rz.writeBlks * STEP_MS;
 
     svg.append("text").attr("x", x0).attr("y", y2Hdr).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
       .text("RAID-Z1 (variable-width CoW stripe — fresh free space)");
@@ -412,12 +415,10 @@ function raidzView(el) {
 
     if (animate) {
       rzBadge.text(`Writing ${rz.writeBlks}×4K/disk (0 reads)...`)
-        .transition().delay(rzWriteDur).duration(1).text(`✓ Done (${(rzWriteDur / 1000).toFixed(1)}s) · ${rz.eff}`);
+        .transition().delay(rzWriteDur).duration(1).text(`✓ Done (${rzTot}s) · ${rz.eff}`);
     }
 
     // Bottom legend / timing summary
-    const r5Tot = ((r5ReadDur + r5WriteDur) / 1000).toFixed(1);
-    const rzTot = (rzWriteDur / 1000).toFixed(1);
     svg.append("text").attr("x", W / 2).attr("y", H - 10).attr("text-anchor", "middle")
       .style("font", "600 10.8px var(--mono)").attr("fill", "var(--muted)")
       .text(`Each tile = one 4 KB sector (${STEP_MS} ms) · Green ↑ = read · Black ↓ = write  |  RAID 5: ${r5Tot}s vs RAID-Z1: ${rzTot}s`);
