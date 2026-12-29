@@ -99,14 +99,14 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
   [V] Interactive constraint picker showing where ZFS wins vs where classic `mdadm` + ext4/XFS still fits better
 
 ## 10. ZFS Deep Dive
-- 10.1 Pool topology & vdev design rules: why losing any single vdev loses the entire zpool; mirrors vs RAID-Z1/Z2/Z3; random IOPS scaling by vdev count; expanding pools (adding vdevs vs RAID-Z expansion)
-  [V] Interactive zpool topology builder comparing usable capacity, fault tolerance, random IOPS, and failure domains
-- 10.2 CoW, Merkle trees, snapshots & clones: atomic uberblock commits, zero-cost snapshots, instant clones, and why CoW pools slow down past ~80% full (fragmentation / free-space allocation)
-  [V] Interactive Merkle-tree CoW lab: edit a leaf block and watch new data + parent hashes + uberblock commit while a snapshot pins the old tree
-- 10.3 Caching & write pipeline (ARC, L2ARC, ZIL, SLOG): RAM ARC + flash L2ARC read path; async writes batched into Transaction Groups (TXGs) vs sync writes (`fsync`) logged to ZIL / SLOG (and why SLOG is not a general write cache)
-  [V] Interactive I/O flow diagram toggling Async vs Sync writes (with/without SLOG) and Read hits vs misses
-- 10.4 Tuning & operational pitfalls (`ashift`, `recordsize`, compression, resilvering & scrubs): permanent `ashift` alignment, matching `recordsize` to workload (DB vs media), why LZ4/ZSTD compression often speeds up I/O, and self-healing scrubs
-  [V] Interactive `recordsize × ashift × compression` space-efficiency and padding calculator
+- 10.1 Pool topology & vdev design rules: why losing any single vdev loses the entire zpool; mirrors vs RAID-Z1/Z2/Z3; random IOPS scaling by vdev count; expanding pools (adding vdevs & free-space write imbalance vs OpenZFS 2.3+ RAID-Z width expansion and its old-ratio caveat)
+  [V] Interactive click-to-fail zpool topology builder comparing 12-disk layouts (`6×mirror`, `2×6-disk raidz2`, `1×12-disk raidz2`, `1×12-disk raidz3`, and a `raidz2 + stray single disk` trap) across usable capacity, fault tolerance, random IOPS, and failure domains
+- 10.2 CoW, Merkle trees, snapshots, clones & incremental replication: atomic TXG uberblock commits, zero-cost snapshots (and why deleting a snapshotted file frees 0 bytes), instant writable clones, and O(changed blocks) `zfs send | zfs recv`
+  [V] Interactive Merkle-tree CoW lab: edit a leaf block and watch new data + parent hashes + uberblock flip commit while a snapshot pins the old tree and highlights the incremental `zfs send` delta
+- 10.3 Caching & write pipeline (ARC, L2ARC, ZIL, SLOG): RAM ARC + flash L2ARC read path (and L2ARC RAM-header overhead); async writes batched into Transaction Groups (TXGs) vs sync writes (`fsync`) logged to ZIL / SLOG (why SLOG is not a general write cache, is only read on crash replay, and requires PLP SSDs)
+  [V] Interactive 4-path I/O flow diagram comparing Read (ARC / L2ARC / Disk), Async write, Sync write without SLOG, and Sync write with PLP SLOG
+- 10.4 Workload tuning & operational pitfalls (`recordsize`/`volblocksize`, `ashift`, compression, ~80% headroom, scrubs & dedup): matching record size to workload I/O to avoid CoW write amplification, permanent `ashift` mismatches, why LZ4/ZSTD compression speeds up I/O, CoW fragmentation past ~80% pool fullness, scheduled self-healing scrubs, and the deduplication (`DDT`) RAM trap
+  [V] Interactive Workload Tuning Simulator (`PostgreSQL 8 KB`, `MySQL 16 KB`, `VM ZVOL 64 KB`, `Media / Backups 1 MB+`) adjusting `recordsize`, `ashift`, and compression (`off`/`lz4`/`zstd`) to show live write amplification, RAID-Z space efficiency, and pitfall warnings
 
 ## Glossary (`glossary.html`)
 - Alphabetical reference of all storage, RAID, and reliability acronyms introduced across chapters, with cross-links to their first appearance.
