@@ -1,0 +1,1018 @@
+// Chapter 10: ZFS Deep Dive
+
+// --- 10.1 Click-to-fail 12-disk zpool Topology Builder ---
+function topoView(el) {
+  const TOPOS = [
+    {
+      id: "mirrors6",
+      label: "6 × 2-way mirror",
+      vdevs: Array.from({ length: 6 }, (_, v) => ({
+        name: `mirror-${v}`, kind: "mirror", tol: 1, disks: [v * 2, v * 2 + 1],
+      })),
+      usableTB: 60, effPct: 50, randWrite: "~6 R (6 vdevs)", randRead: "~12 R", seqWrite: "6× disk",
+      survives: "1–6 disks (1/vdev)",
+      note: "6 mirror vdevs trade half the raw capacity for the highest random IOPS (~6× single-disk write, ~12× read), fastest resilvers (1:1 copy, no parity math), and easy 2-disk expansion. Losing any 2 disks in the SAME mirror kills the entire pool.",
+    },
+    {
+      id: "rz2_2x6",
+      label: "2 × 6-disk raidz2",
+      vdevs: [
+        { name: "raidz2-0 (4D+2P)", kind: "raidz2", tol: 2, disks: [0, 1, 2, 3, 4, 5] },
+        { name: "raidz2-1 (4D+2P)", kind: "raidz2", tol: 2, disks: [6, 7, 8, 9, 10, 11] },
+      ],
+      usableTB: 80, effPct: 67, randWrite: "~2 R (2 vdevs)", randRead: "~2 R", seqWrite: "8× disk",
+      survives: "2–4 disks (2/vdev)",
+      note: "Balanced general-purpose layout: 67% usable capacity, 2 disks of parity per vdev, and double the random IOPS of a single wide RAID-Z2. Any 3 failures inside the SAME 6-disk vdev still destroy the entire pool.",
+    },
+    {
+      id: "rz2_1x12",
+      label: "1 × 12-disk raidz2",
+      vdevs: [
+        { name: "raidz2-0 (10D+2P)", kind: "raidz2", tol: 2, disks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+      ],
+      usableTB: 100, effPct: 83, randWrite: "~1 R (1 vdev)", randRead: "~1 R", seqWrite: "10× disk",
+      survives: "any 2 disks",
+      note: "Maximum usable capacity (83%) and high sequential throughput (10 data disks), ideal for bulk media or cold backups — but only ~1 disk's random IOPS and slower resilvers because 10 data disks must be read to reconstruct a failure.",
+    },
+    {
+      id: "rz3_1x12",
+      label: "1 × 12-disk raidz3",
+      vdevs: [
+        { name: "raidz3-0 (9D+3P)", kind: "raidz3", tol: 3, disks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+      ],
+      usableTB: 90, effPct: 75, randWrite: "~1 R (1 vdev)", randRead: "~1 R", seqWrite: "9× disk",
+      survives: "any 3 disks",
+      note: "Triple parity tolerates ANY 3 simultaneous disk failures across all 12 drives with 75% usable capacity — strong protection for large-capacity HDD archive arrays, at the same ~1 R single-vdev random IOPS ceiling.",
+    },
+    {
+      id: "trap_stray",
+      label: "Trap: raidz2 + 1 stray disk",
+      vdevs: [
+        { name: "raidz2-0 (9D+2P)", kind: "raidz2", tol: 2, disks: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+        { name: "stripe-1 (tol 0)", kind: "stripe", tol: 0, disks: [11] },
+      ],
+      usableTB: 100, effPct: 83, randWrite: "~2 R (2 vdevs)", randRead: "~2 R", seqWrite: "10× disk",
+      survives: "0 on disk 11!",
+      note: "Classic fatal mistake: accidentally adding a single unmirrored disk as a data vdev. Click disk 11 to see what happens — losing that single stray vdev kills the ENTIRE 120 TB zpool even while all 11 RAID-Z2 disks remain healthy.",
+    },
+  ];
+
+  let curId = TOPOS[0].id;
+  const failed = new Set();
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const btns = TOPOS.map(t =>
+    bar.append("button").text(t.label).on("click", () => {
+      curId = t.id;
+      failed.clear();
+      render();
+    })
+  );
+  bar.append("button").text("Reset disks").on("click", () => { failed.clear(); render(); });
+  const status = bar.append("span").attr("class", "status");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render() {
+    const topo = TOPOS.find(t => t.id === curId);
+    btns.forEach((b, i) => b.classed("active", TOPOS[i].id === curId));
+    svgWrap.html("");
+
+    const vStates = topo.vdevs.map(v => {
+      const fCnt = v.disks.filter(d => failed.has(d)).length;
+      const dead = fCnt > v.tol;
+      const deg = !dead && fCnt > 0;
+      return { ...v, fCnt, dead, deg };
+    });
+    const deadVdevs = vStates.filter(v => v.dead);
+    const degVdevs = vStates.filter(v => v.deg);
+    const poolDead = deadVdevs.length > 0;
+    const poolDeg = !poolDead && degVdevs.length > 0;
+
+    const W = 700, padX = 18;
+    const poolY = 8, poolH = 34, vTop = 54;
+    let vZoneH = 0;
+
+    // Layout geometry per topology
+    const vBoxes = [];
+    if (curId === "mirrors6") {
+      const vw = 212, vh = 88, gx = 14, gy = 12;
+      vStates.forEach((v, i) => {
+        const row = Math.floor(i / 3), col = i % 3;
+        vBoxes.push({ v, x: padX + col * (vw + gx), y: vTop + row * (vh + gy), w: vw, h: vh, cols: 2, dw: 88, dh: 46, dgx: 12, dgy: 8 });
+      });
+      vZoneH = 2 * vh + gy;
+    } else if (curId === "rz2_2x6") {
+      const vw = 664, vh = 86, gy = 12;
+      vStates.forEach((v, i) => {
+        vBoxes.push({ v, x: padX, y: vTop + i * (vh + gy), w: vw, h: vh, cols: 6, dw: 96, dh: 44, dgx: 12, dgy: 8 });
+      });
+      vZoneH = 2 * vh + gy;
+    } else if (curId === "trap_stray") {
+      const vh = 150;
+      vBoxes.push({ v: vStates[0], x: padX, y: vTop, w: 526, h: vh, cols: 6, dw: 76, dh: 48, dgx: 10, dgy: 10 });
+      vBoxes.push({ v: vStates[1], x: padX + 540, y: vTop, w: 124, h: vh, cols: 1, dw: 96, dh: 54, dgx: 0, dgy: 0 });
+      vZoneH = vh;
+    } else {
+      const vh = 150;
+      vBoxes.push({ v: vStates[0], x: padX, y: vTop, w: 664, h: vh, cols: 6, dw: 96, dh: 48, dgx: 12, dgy: 10 });
+      vZoneH = vh;
+    }
+
+    const kpiY = vTop + vZoneH + 14, kpiH = 48;
+    const H = kpiY + kpiH + 10;
+
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    // Top zpool banner
+    const poolCol = poolDead ? "var(--fail)" : poolDeg ? "var(--parity)" : "var(--rec)";
+    const poolFill = poolDead ? "rgba(201,42,42,0.09)" : poolDeg ? "rgba(217,130,43,0.09)" : "rgba(47,158,68,0.08)";
+    svg.append("rect").attr("x", padX).attr("y", poolY).attr("width", W - 2 * padX).attr("height", poolH).attr("rx", 6)
+      .attr("fill", poolFill).attr("stroke", poolCol).attr("stroke-width", 2);
+    svg.append("text").attr("x", padX + 12).attr("y", poolY + 21)
+      .style("font", "600 12px var(--mono)").attr("fill", poolCol)
+      .text(poolDead ? `zpool: OFFLINE / LOST (${deadVdevs[0].name} failed)` : poolDeg ? `zpool: DEGRADED (${failed.size} disk${failed.size > 1 ? "s" : ""} failed — pool still online)` : `zpool: ONLINE (${topo.vdevs.length} vdev${topo.vdevs.length > 1 ? "s" : ""} · 12 × 10 TB = 120 TB raw)`);
+    svg.append("text").attr("x", W - padX - 12).attr("y", poolY + 21).attr("text-anchor", "end")
+      .style("font", "600 11px var(--mono)").attr("fill", "var(--muted)")
+      .text("Click any disk to toggle failure");
+
+    // Vdev boxes and clickable disks
+    vBoxes.forEach(b => {
+      const { v } = b;
+      const isTrapStray = v.kind === "stripe";
+      const vStroke = v.dead ? "var(--fail)" : v.deg ? "var(--parity)" : isTrapStray ? "var(--parity)" : "#c6c4bc";
+      const vFill = v.dead ? "rgba(201,42,42,0.06)" : v.deg ? "rgba(217,130,43,0.06)" : isTrapStray ? "rgba(217,130,43,0.05)" : "#fafaf7";
+
+      svg.append("rect").attr("x", b.x).attr("y", b.y).attr("width", b.w).attr("height", b.h).attr("rx", 6)
+        .attr("fill", vFill).attr("stroke", vStroke).attr("stroke-width", v.dead || isTrapStray ? 1.8 : 1.3)
+        .attr("stroke-dasharray", v.dead || isTrapStray ? "5 3" : null);
+
+      const stateTxt = v.dead ? "FAILED" : v.deg ? `${v.fCnt}/${v.tol} failed` : `tol ${v.tol}`;
+      svg.append("text")
+        .attr("x", b.w > 180 ? b.x + 10 : b.x + b.w / 2)
+        .attr("y", b.y + 18)
+        .attr("text-anchor", b.w > 180 ? "start" : "middle")
+        .style("font", b.w > 180 ? "600 10.8px var(--mono)" : "600 10px var(--mono)")
+        .attr("fill", v.dead ? "var(--fail)" : isTrapStray ? "var(--parity)" : "var(--ink)")
+        .text(v.name);
+      if (b.w > 180) {
+        svg.append("text").attr("x", b.x + b.w - 10).attr("y", b.y + 18).attr("text-anchor", "end")
+          .style("font", "600 10px var(--mono)")
+          .attr("fill", v.dead ? "var(--fail)" : v.deg ? "var(--parity)" : "var(--muted)")
+          .text(stateTxt);
+      }
+
+      const rowWidth = b.cols * b.dw + (b.cols - 1) * b.dgx;
+      const startX = b.x + (b.w - rowWidth) / 2;
+      const startY = isTrapStray ? b.y + 56 : b.y + 30;
+
+      v.disks.forEach((dIdx, idx) => {
+        const r = Math.floor(idx / b.cols), c = idx % b.cols;
+        const dx = startX + c * (b.dw + b.dgx);
+        const dy = startY + r * (b.dh + b.dgy);
+        const isFailed = failed.has(dIdx);
+        const isParityRole = (v.kind === "raidz2" && idx >= v.disks.length - 2)
+          || (v.kind === "raidz3" && idx >= v.disks.length - 3);
+        const roleTxt = v.kind === "mirror" ? (idx === 0 ? "data" : "mirror")
+          : isTrapStray ? "SINGLE!"
+          : isParityRole ? "parity" : "data";
+        const roleCol = isFailed ? "var(--fail)"
+          : isTrapStray ? "var(--fail)"
+          : v.kind === "mirror" && idx === 1 ? "var(--mirror)"
+          : isParityRole ? "var(--parity)" : "var(--data)";
+
+        const g = svg.append("g").attr("class", "disk").style("cursor", "pointer")
+          .on("click", () => {
+            if (failed.has(dIdx)) failed.delete(dIdx); else failed.add(dIdx);
+            render();
+          });
+
+        g.append("rect").attr("class", "disk-body").attr("x", dx).attr("y", dy).attr("width", b.dw).attr("height", b.dh).attr("rx", 4)
+          .attr("fill", isFailed ? "#fbecec" : "#fff")
+          .attr("stroke", isFailed ? "var(--fail)" : "#c9c7be")
+          .attr("stroke-dasharray", isFailed ? "4 2" : null);
+
+        g.append("text").attr("x", dx + b.dw / 2).attr("y", dy + 18).attr("text-anchor", "middle")
+          .style("font", "600 11px var(--mono)").attr("fill", isFailed ? "var(--fail)" : "var(--ink)")
+          .text(`disk ${dIdx}`);
+        g.append("text").attr("x", dx + b.dw / 2).attr("y", dy + 35).attr("text-anchor", "middle")
+          .style("font", "600 9.8px var(--mono)").attr("fill", roleCol)
+          .text(isFailed ? "FAILED" : roleTxt);
+
+        // Transparent red cross drawn on top of failed disk
+        if (isFailed) {
+          g.append("line").attr("class", "xmark").attr("x1", dx + 8).attr("y1", dy + 6).attr("x2", dx + b.dw - 8).attr("y2", dy + b.dh - 6);
+          g.append("line").attr("class", "xmark").attr("x1", dx + b.dw - 8).attr("y1", dy + 6).attr("x2", dx + 8).attr("y2", dy + b.dh - 6);
+        }
+      });
+    });
+
+    // Bottom KPI cards
+    const kpis = [
+      { k: "USABLE (12×10 TB)", v: `${topo.usableTB} TB (${topo.effPct}%)`, col: "var(--data)" },
+      { k: "RANDOM WRITE IOPS", v: topo.randWrite, col: topo.vdevs.length >= 4 ? "var(--rec)" : "var(--ink)" },
+      { k: "SEQ WRITE SPEED", v: topo.seqWrite, col: "var(--ink)" },
+      { k: "POOL SURVIVES", v: topo.survives, col: curId === "trap_stray" ? "var(--fail)" : "var(--rec)" },
+    ];
+    const kw = 158, kg = 10.6;
+    kpis.forEach((m, i) => {
+      const kx = padX + i * (kw + kg);
+      svg.append("rect").attr("x", kx).attr("y", kpiY).attr("width", kw).attr("height", kpiH).attr("rx", 5)
+        .attr("fill", "#fafaf7").attr("stroke", "#dedcd4");
+      svg.append("text").attr("x", kx + 10).attr("y", kpiY + 17)
+        .style("font", "600 9.5px var(--mono)").attr("fill", "var(--muted)").text(m.k);
+      svg.append("text").attr("x", kx + 10).attr("y", kpiY + 36)
+        .style("font", "600 12px var(--mono)").attr("fill", m.col).text(m.v);
+    });
+
+    status.attr("class", "status " + (poolDead ? "bad" : poolDeg ? "warn" : "ok"))
+      .text(poolDead ? `POOL LOST (${deadVdevs[0].name} exceeded fault tolerance)`
+        : poolDeg ? `DEGRADED (${failed.size} failed, all vdevs alive)`
+        : `OPTIMAL (${topo.usableTB} TB usable · ${topo.randWrite})`);
+
+    explain.text(
+      poolDead
+        ? `POOL LOST: ${deadVdevs[0].name} suffered ${deadVdevs[0].fCnt} failure(s), exceeding its tolerance of ${deadVdevs[0].tol}. Because a zpool stripes across every vdev, losing even one vdev takes the entire pool offline — restore from backups.`
+        : topo.note
+    );
+  }
+  render();
+}
+
+// --- 10.2 CoW, Merkle Trees, Snapshots, Clones & Incremental zfs send ---
+function merkleView(el) {
+  let hasSnap = false;
+  let modified = false;
+  let deleted = false;
+  let hasClone = false;
+  let showSend = false;
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const snapBtn = bar.append("button").text("1. Take @snap1").on("click", () => {
+    hasSnap = !hasSnap;
+    if (!hasSnap) { hasClone = false; showSend = false; }
+    render();
+  });
+  const modBtn = bar.append("button").text("2. Modify B2 (CoW)").on("click", () => {
+    modified = true; deleted = false; render();
+  });
+  const delBtn = bar.append("button").text("3. Delete B2 in live").on("click", () => {
+    deleted = true; render();
+  });
+  const cloneBtn = bar.append("button").text("4. Clone @snap1").on("click", () => {
+    if (!hasSnap) hasSnap = true;
+    hasClone = !hasClone;
+    render();
+  });
+  const sendBtn = bar.append("button").text("5. zfs send -i").on("click", () => {
+    if (!hasSnap) hasSnap = true;
+    if (!modified && !deleted) modified = true;
+    showSend = !showSend;
+    render();
+  });
+  bar.append("button").text("Reset").on("click", () => {
+    hasSnap = false; modified = false; deleted = false; hasClone = false; showSend = false;
+    render();
+  });
+  const status = bar.append("span").attr("class", "status");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render() {
+    snapBtn.classed("active", hasSnap).text(hasSnap ? "Destroy @snap1" : "1. Take @snap1");
+    modBtn.classed("active", modified && !deleted);
+    delBtn.classed("active", deleted);
+    cloneBtn.classed("active", hasClone);
+    sendBtn.classed("active", showSend);
+    svgWrap.html("");
+
+    const diverged = modified || deleted;
+    const liveTxg = deleted ? (modified ? 102 : 101) : (modified ? 101 : 100);
+    const oldPinned = hasSnap;
+    const oldB2Alive = !diverged || oldPinned;
+
+    const W = 720, H = 306;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    const drawLink = (x1, y1, x2, y2, col, dashed = false, width = 1.8) => {
+      svg.append("path")
+        .attr("d", `M${x1},${y1} C${x1},${(y1 + y2) / 2} ${x2},${(y1 + y2) / 2} ${x2},${y2}`)
+        .attr("fill", "none").attr("stroke", col).attr("stroke-width", width)
+        .attr("stroke-dasharray", dashed ? "4 3" : null);
+    };
+
+    const drawBox = (x, y, w, h, title, sub, fill, stroke, textCol, dashed = false, thick = false) => {
+      svg.append("rect").attr("x", x).attr("y", y).attr("width", w).attr("height", h).attr("rx", 5)
+        .attr("fill", fill).attr("stroke", stroke).attr("stroke-width", thick ? 2.4 : 1.5)
+        .attr("stroke-dasharray", dashed ? "4 3" : null);
+      svg.append("text").attr("x", x + w / 2).attr("y", y + 18).attr("text-anchor", "middle")
+        .style("font", "600 11px var(--mono)").attr("fill", textCol).text(title);
+      svg.append("text").attr("x", x + w / 2).attr("y", y + 34).attr("text-anchor", "middle")
+        .style("font", "10px var(--mono)").attr("fill", textCol === "#fff" ? "rgba(255,255,255,0.88)" : "var(--muted)").text(sub);
+    };
+
+    // Coordinates
+    const r100 = diverged ? { x: 162, y: 18, w: 168, h: 44 } : { x: 276, y: 18, w: 168, h: 44 };
+    const rLive = { x: 422, y: 18, w: 194, h: 44 };
+    const m0 = { x: 122, y: 108, w: 150, h: 44 };
+    const m1 = { x: 318, y: 108, w: 150, h: 44 };
+    const m1New = { x: 514, y: 108, w: 168, h: 44 };
+
+    const bw = 116, bg = 22, bx0 = 26, by = 198, bh = 46;
+    const bx = i => bx0 + i * (bw + bg);
+    const bcx = i => bx(i) + bw / 2;
+
+    // --- Edges (drawn behind boxes) ---
+    // Old root TXG #100 -> M0, M1
+    const oldEdgeCol = !diverged ? "var(--rec)" : oldPinned ? "var(--parity)" : "#d4d2c9";
+    drawLink(r100.x + r100.w / 2, r100.y + r100.h, m0.x + m0.w / 2, m0.y, oldEdgeCol, diverged && !oldPinned);
+    drawLink(r100.x + r100.w / 2, r100.y + r100.h, m1.x + m1.w / 2, m1.y, oldEdgeCol, diverged && !oldPinned);
+
+    // M0 -> B0, B1
+    const m0Col = showSend ? "#c8c6bd" : "var(--data)";
+    drawLink(m0.x + m0.w / 2, m0.y + m0.h, bcx(0), by, m0Col, showSend);
+    drawLink(m0.x + m0.w / 2, m0.y + m0.h, bcx(1), by, m0Col, showSend);
+
+    // Old M1 -> B2, B3
+    drawLink(m1.x + m1.w / 2, m1.y + m1.h, bcx(2), by, oldEdgeCol, diverged && !oldPinned);
+    drawLink(m1.x + m1.w / 2, m1.y + m1.h, bcx(4), by, oldEdgeCol, diverged && !oldPinned);
+
+    // New live root -> shared M0 + new M1'
+    if (diverged) {
+      drawLink(rLive.x + rLive.w / 2, rLive.y + rLive.h, m0.x + m0.w / 2, m0.y, showSend ? "#c8c6bd" : "var(--rec)", showSend, 2);
+      drawLink(rLive.x + rLive.w / 2, rLive.y + rLive.h, m1New.x + m1New.w / 2, m1New.y, showSend ? "var(--q)" : "var(--rec)", false, showSend ? 2.6 : 2);
+      if (!deleted) {
+        drawLink(m1New.x + m1New.w / 2, m1New.y + m1New.h, bcx(3), by, showSend ? "var(--q)" : "var(--rec)", false, showSend ? 2.6 : 2);
+      }
+      drawLink(m1New.x + m1New.w / 2, m1New.y + m1New.h, bcx(4), by, showSend ? "#c8c6bd" : "var(--rec)", showSend, 2);
+    }
+
+    // Snapshot & clone pins pointing to TXG #100
+    if (hasSnap) {
+      const sx = r100.x - 134, sy = 18;
+      svg.append("line").attr("x1", sx + 114).attr("x2", r100.x - 2).attr("y1", sy + 16).attr("y2", r100.y + 18)
+        .attr("stroke", "var(--parity)").attr("stroke-width", 2);
+      svg.append("rect").attr("x", sx).attr("y", sy + 3).attr("width", 114).attr("height", 26).attr("rx", 4)
+        .attr("fill", "var(--parity)");
+      svg.append("text").attr("x", sx + 57).attr("y", sy + 20).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", "#fff").text("@snap1 (RO)");
+    }
+    if (hasClone) {
+      const cx = r100.x - 134, cy = 52;
+      svg.append("line").attr("x1", cx + 114).attr("x2", r100.x - 2).attr("y1", cy + 12).attr("y2", r100.y + 34)
+        .attr("stroke", "var(--q)").attr("stroke-width", 1.8).attr("stroke-dasharray", "3 2");
+      svg.append("rect").attr("x", cx).attr("y", cy).attr("width", 114).attr("height", 24).attr("rx", 4)
+        .attr("fill", "var(--q)");
+      svg.append("text").attr("x", cx + 57).attr("y", cy + 16).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "#fff").text("clone/dev (RW)");
+    }
+
+    // --- Tier 1: Uberblocks ---
+    drawBox(
+      r100.x, r100.y, r100.w, r100.h,
+      diverged ? "Uberblock TXG #100" : "Uberblock TXG #100",
+      !diverged ? "LIVE root · h:9B" : oldPinned ? "PINNED by @snap1" : "FREED (superseded)",
+      !diverged ? "rgba(47,158,68,0.09)" : oldPinned ? "rgba(217,130,43,0.10)" : "#f3f2ed",
+      !diverged ? "var(--rec)" : oldPinned ? "var(--parity)" : "#c9c7be",
+      !diverged ? "var(--rec)" : oldPinned ? "var(--parity)" : "var(--muted)",
+      diverged && !oldPinned, !diverged
+    );
+
+    if (diverged) {
+      drawBox(
+        rLive.x, rLive.y, rLive.w, rLive.h,
+        `Uberblock TXG #${liveTxg} (LIVE)`,
+        deleted ? "atomic flip · h:D2" : "atomic flip · h:E7",
+        showSend ? "rgba(142,91,181,0.10)" : "rgba(47,158,68,0.10)",
+        showSend ? "var(--q)" : "var(--rec)",
+        showSend ? "var(--q)" : "var(--rec)",
+        false, true
+      );
+    }
+
+    // --- Tier 2: Indirect Merkle nodes ---
+    drawBox(
+      m0.x, m0.y, m0.w, m0.h,
+      "M0 [hash: A4]",
+      showSend ? "same hash → SKIPPED" : diverged ? "unchanged (shared)" : "hashes B0 + B1",
+      showSend ? "#f5f4ef" : "#fff",
+      showSend ? "#c9c7be" : "var(--data)",
+      showSend ? "var(--muted)" : "var(--ink)",
+      showSend, false
+    );
+
+    drawBox(
+      m1.x, m1.y, m1.w, m1.h,
+      "M1 [hash: 7C]",
+      !diverged ? "hashes B2 + B3" : oldPinned ? "pinned by @snap1" : "freed metadata",
+      !diverged ? "#fff" : oldPinned ? "rgba(217,130,43,0.07)" : "#f3f2ed",
+      !diverged ? "var(--data)" : oldPinned ? "var(--parity)" : "#d4d2c9",
+      !diverged ? "var(--ink)" : oldPinned ? "var(--parity)" : "var(--muted)",
+      diverged && !oldPinned, false
+    );
+
+    if (diverged) {
+      drawBox(
+        m1New.x, m1New.y, m1New.w, m1New.h,
+        deleted ? "M1' [hash: 3A]" : "M1' [hash: F1]",
+        deleted ? "unlinked B2 · keeps B3" : showSend ? "SEND DELTA (new hash)" : "new CoW · B2' + B3",
+        showSend ? "rgba(142,91,181,0.10)" : "rgba(47,158,68,0.08)",
+        showSend ? "var(--q)" : "var(--rec)",
+        showSend ? "var(--q)" : "var(--rec)",
+        false, showSend
+      );
+    }
+
+    // --- Tier 3: Leaf data blocks ---
+    drawBox(bx(0), by, bw, bh, "B0 [0x11]", showSend ? "skipped" : "shared data",
+      showSend ? "#f5f4ef" : "var(--data)", showSend ? "#c9c7be" : "var(--data)", showSend ? "var(--muted)" : "#fff", showSend);
+    drawBox(bx(1), by, bw, bh, "B1 [0x27]", showSend ? "skipped" : "shared data",
+      showSend ? "#f5f4ef" : "var(--data)", showSend ? "#c9c7be" : "var(--data)", showSend ? "var(--muted)" : "#fff", showSend);
+
+    // Old B2
+    drawBox(
+      bx(2), by, bw, bh,
+      "B2 [0x42]",
+      !diverged ? "live data" : oldPinned ? "PINNED (@snap1)" : "FREED (reclaimed)",
+      !diverged ? "var(--data)" : oldPinned ? "var(--parity)" : "#f3f2ed",
+      !diverged ? "var(--data)" : oldPinned ? "var(--parity)" : "#c9c7be",
+      !diverged || oldPinned ? "#fff" : "var(--muted)",
+      diverged && !oldPinned
+    );
+
+    // Slot 3: Free space or new B2'
+    if (modified && !deleted) {
+      drawBox(
+        bx(3), by, bw, bh,
+        "B2' [0x9E]",
+        showSend ? "SHIPPED (1 blk!)" : "new CoW block",
+        showSend ? "var(--q)" : "var(--rec)",
+        showSend ? "var(--q)" : "var(--rec)",
+        "#fff", false, showSend
+      );
+    } else if (deleted) {
+      drawBox(
+        bx(3), by, bw, bh,
+        "B2 unlinked",
+        oldPinned ? "0 bytes freed!" : "space freed",
+        "#fafaf7",
+        oldPinned ? "var(--fail)" : "var(--rec)",
+        oldPinned ? "var(--fail)" : "var(--rec)",
+        true
+      );
+    } else {
+      drawBox(bx(3), by, bw, bh, "free space", "ready for CoW", "#fafaf7", "#d4d2c9", "var(--muted)", true);
+    }
+
+    // B3 (always shared)
+    drawBox(bx(4), by, bw, bh, "B3 [0x88]", showSend ? "skipped" : diverged ? "shared (0 copy)" : "live data",
+      showSend ? "#f5f4ef" : "var(--data)", showSend ? "#c9c7be" : "var(--data)", showSend ? "var(--muted)" : "#fff", showSend);
+
+    // --- Bottom block accounting bar ---
+    const liveDataBlks = deleted ? 3 : 4;
+    const pinnedOnlyBlks = diverged && oldPinned ? 1 : 0;
+    const totalOnDisk = liveDataBlks + pinnedOnlyBlks;
+    const freedBlks = diverged && !oldPinned ? 1 : 0;
+
+    svg.append("rect").attr("x", 26).attr("y", 262).attr("width", 668).attr("height", 30).attr("rx", 5)
+      .attr("fill", "#fafaf7").attr("stroke", "#dedcd4");
+    svg.append("text").attr("x", W / 2).attr("y", 281).attr("text-anchor", "middle")
+      .style("font", "600 11px var(--mono)").attr("fill", "var(--ink)")
+      .text(`Data blocks on disk: ${totalOnDisk}  |  Live: ${liveDataBlks}  |  Pinned only by @snap1: ${pinnedOnlyBlks}  |  Freed: ${freedBlks}  ${hasClone ? " |  clone/dev: +0 blks" : ""}`);
+
+    // Status & explanation
+    if (showSend) {
+      status.attr("class", "status ok").text(deleted ? "zfs send -i: ships unlink metadata only (0 data blks)" : "zfs send -i: skips M0, ships ONLY B2' (1 block)");
+      explain.text(
+        deleted
+          ? "Incremental replication (zfs send -i @snap1 live): ZFS compares the root Merkle trees of TXG #100 and the live TXG. M0's hash (A4) is identical, so that entire subtree is pruned instantly without scanning files — only the B2 unlink delta is sent."
+          : "Incremental replication (zfs send -i @snap1 live): ZFS walks from the two uberblocks. Because M0's hash (A4) matches on both sides, ZFS skips B0 and B1 completely — and inside M1', B3's hash matches too. Only the single changed block B2' (plus metadata) crosses the wire."
+      );
+    } else if (deleted) {
+      status.attr("class", "status " + (oldPinned ? "warn" : "ok"))
+        .text(oldPinned ? "Deleted in live — 0 bytes freed (@snap1 pins B2)" : "Deleted in live — B2 freed immediately");
+      explain.text(
+        oldPinned
+          ? "Classic ZFS surprise: B2 was unlinked from the live dataset, yet total data blocks on disk did NOT drop (still 4 blocks)! Because @snap1 still references TXG #100 → M1 → B2, that space cannot be reclaimed until @snap1 is destroyed (try clicking 'Destroy @snap1')."
+          : "With no snapshot pinning TXG #100, unlinking B2 drops its reference count to zero so ZFS immediately returns B2's space to the free pool (3 blocks on disk)."
+      );
+    } else if (modified) {
+      status.attr("class", "status ok")
+        .text(oldPinned ? "CoW commit: +1 block (B2'), old B2 pinned by @snap1" : "CoW commit: B2' written to free space, old B2 freed");
+      explain.text(
+        oldPinned
+          ? "Copy-on-Write commit: ZFS wrote B2' into free space, hashed a new parent M1' (reusing unchanged B3), and atomically flipped Uberblock TXG #101. Because @snap1 pins TXG #100, old B2 stays intact for instant rollback (5 data blocks on disk instead of 8 — B0, B1, B3 are shared)."
+          : "Copy-on-Write commit: ZFS wrote B2' into free space, created M1' pointing to B2' + unchanged B3, and flipped Uberblock TXG #101 atomically — zero write hole. Because no snapshot pins TXG #100, old B2 and M1 are freed."
+      );
+    } else if (hasClone) {
+      status.attr("class", "status ok").text("Writable clone/dev branched off @snap1 (+0 bytes)");
+      explain.text("A ZFS clone is a writable dataset branched off a read-only snapshot (@snap1). It starts by pointing directly at TXG #100 (0 extra bytes!) and only allocates CoW blocks when the clone or live dataset diverges.");
+    } else if (hasSnap) {
+      status.attr("class", "status ok").text("@snap1 created in milliseconds (+0 extra data blocks)");
+      explain.text("Taking @snap1 simply saves a read-only reference to Uberblock TXG #100 (0 extra data blocks copied). Now click 'Modify B2 (CoW)' or 'Delete B2 in live' to watch CoW divergence and space pinning.");
+    } else {
+      status.attr("class", "status ok").text("Initial Merkle tree (TXG #100 · 4 live blocks)");
+      explain.text("Every parent node stores the checksum of its children up to the root Uberblock. Start by clicking '1. Take @snap1', then '2. Modify B2 (CoW)' to see how ZFS commits atomically while sharing unchanged blocks.");
+    }
+  }
+  render();
+}
+
+// --- 10.3 Caching & Write Pipeline (ARC, L2ARC, ZIL, SLOG) ---
+function pipeView(el) {
+  let mode = "read"; // "read" | "async" | "sync_no_slog" | "sync_slog"
+  let readHit = "arc"; // "arc" | "l2arc" | "disk"
+  let crashReplay = false;
+
+  const MODES = [
+    ["read", "1. Read Path"],
+    ["async", "2. Async Write (TXG)"],
+    ["sync_no_slog", "3. Sync Write (no SLOG)"],
+    ["sync_slog", "4. Sync Write (with PLP SLOG)"],
+  ];
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const mBtns = MODES.map(([id, lbl]) =>
+    bar.append("button").text(lbl).on("click", () => {
+      mode = id;
+      crashReplay = false;
+      render(true);
+    })
+  );
+  const status = bar.append("span").attr("class", "status");
+  const subBar = root.append("div").attr("class", "tree-controls");
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render(animate) {
+    mBtns.forEach((b, i) => b.classed("active", MODES[i][0] === mode));
+    subBar.html("");
+    svgWrap.html("");
+
+    if (mode === "read") {
+      subBar.append("span").attr("class", "lvl-tag").text("Read hits in:");
+      [
+        ["arc", "RAM ARC (~100 ns)"],
+        ["l2arc", "SSD L2ARC (~100 µs)"],
+        ["disk", "Pool Disks (~8 ms)"],
+      ].forEach(([k, lbl]) => {
+        subBar.append("button").attr("class", "mini-btn").classed("active", readHit === k).text(lbl)
+          .on("click", () => { readHit = k; render(true); });
+      });
+      subBar.append("span").attr("class", "lvl-count").text("L2ARC headers consume ~70–100 B each inside RAM ARC");
+    } else if (mode === "sync_slog") {
+      subBar.append("span").attr("class", "lvl-tag").text("Scenario:");
+      subBar.append("button").attr("class", "mini-btn").classed("active", !crashReplay).text("Normal fsync + TXG flush")
+        .on("click", () => { crashReplay = false; render(true); });
+      subBar.append("button").attr("class", "mini-btn").classed("active", crashReplay).text("Power Cut → Crash Replay")
+        .on("click", () => { crashReplay = true; render(true); });
+      subBar.append("span").attr("class", "lvl-count").text("SLOG is NEVER read during normal operation");
+    } else if (mode === "async") {
+      subBar.append("span").attr("class", "lvl-tag").text("Pipeline:");
+      subBar.append("span").text("App write() → RAM Dirty Buffer → instant ACK (~5 µs) → batched TXG flush every ~5s (SLOG bypassed)");
+    } else {
+      subBar.append("span").attr("class", "lvl-tag").text("Pipeline:");
+      subBar.append("span").text("App fsync() → RAM + On-Pool ZIL (main pool disks!) → slow ACK (~10 ms) → written AGAIN in next TXG");
+    }
+
+    const W = 720, H = 294;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    // Arrowhead marker defs
+    const defs = svg.append("defs");
+    [["arr-r", "#2f9e44"], ["arr-w", "#1c1d1f"], ["arr-o", "#d9822b"]].forEach(([id, col]) => {
+      defs.append("marker").attr("id", id).attr("viewBox", "0 -4 8 8").attr("refX", 6.5).attr("refY", 0)
+        .attr("markerWidth", 6).attr("markerHeight", 6).attr("orient", "auto")
+        .append("path").attr("d", "M0,-3.5 L7,0 L0,3.5 Z").attr("fill", col);
+    });
+
+    // Active box highlights
+    const activeBoxes = new Set(["app"]);
+    if (mode === "read") {
+      activeBoxes.add("arc");
+      if (readHit === "l2arc") activeBoxes.add("l2arc");
+      if (readHit === "disk") { activeBoxes.add("l2arc"); activeBoxes.add("pool"); }
+    } else if (mode === "async") {
+      activeBoxes.add("txg"); activeBoxes.add("pool");
+    } else if (mode === "sync_no_slog") {
+      activeBoxes.add("txg"); activeBoxes.add("pool");
+    } else if (mode === "sync_slog") {
+      activeBoxes.add("txg"); activeBoxes.add("slog"); activeBoxes.add("pool");
+    }
+
+    const boxStyle = (key, hiCol) => ({
+      fill: activeBoxes.has(key) ? "#fff" : "#f5f4ef",
+      stroke: activeBoxes.has(key) ? hiCol : "#d8d6ce",
+      sw: activeBoxes.has(key) ? 2 : 1.2,
+    });
+
+    // Column 1: Application (spans read + write lanes cleanly)
+    const appS = boxStyle("app", "var(--ink)");
+    svg.append("rect").attr("x", 14).attr("y", 26).attr("width", 122).attr("height", 236).attr("rx", 6)
+      .attr("fill", appS.fill).attr("stroke", appS.stroke).attr("stroke-width", appS.sw);
+    svg.append("text").attr("x", 75).attr("y", 118).attr("text-anchor", "middle")
+      .style("font", "600 12.5px var(--sans)").attr("fill", "var(--ink)").text("Application");
+    svg.append("text").attr("x", 75).attr("y", 142).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", mode === "read" ? "var(--rec)" : "var(--ink)")
+      .text(mode === "read" ? "read()" : mode === "async" ? "write() async" : "write()+fsync()");
+    svg.append("text").attr("x", 75).attr("y", 164).attr("text-anchor", "middle")
+      .style("font", "600 10px var(--mono)")
+      .attr("fill", mode === "sync_no_slog" || (mode === "read" && readHit === "disk") ? "var(--parity)" : "var(--rec)")
+      .text(mode === "read" ? (readHit === "arc" ? "ACK: ~100 ns" : readHit === "l2arc" ? "ACK: ~100 µs" : "ACK: ~8 ms")
+        : mode === "async" ? "ACK: ~5 µs"
+        : mode === "sync_no_slog" ? "ACK: ~10 ms!"
+        : crashReplay ? "BOOT REPLAY" : "ACK: ~80 µs");
+
+    // Column 2, Tier 1 (Read lane): RAM ARC + NVMe L2ARC side-by-side
+    const arcS = boxStyle("arc", "var(--rec)");
+    svg.append("rect").attr("x", 204).attr("y", 26).attr("width", 132).attr("height", 76).attr("rx", 6)
+      .attr("fill", arcS.fill).attr("stroke", arcS.stroke).attr("stroke-width", arcS.sw);
+    svg.append("text").attr("x", 270).attr("y", 45).attr("text-anchor", "middle")
+      .style("font", "600 11px var(--mono)").attr("fill", activeBoxes.has("arc") ? "var(--rec)" : "var(--muted)").text("RAM: ARC");
+    svg.append("text").attr("x", 270).attr("y", 62).attr("text-anchor", "middle")
+      .style("font", "9.5px var(--mono)").attr("fill", "var(--muted)").text("Read cache + L2 hdrs");
+    svg.append("text").attr("x", 270).attr("y", 82).attr("text-anchor", "middle")
+      .style("font", "600 9.8px var(--mono)").attr("fill", mode === "read" && readHit === "arc" ? "var(--rec)" : "var(--muted)")
+      .text(mode === "read" ? (readHit === "arc" ? "HIT (~100 ns)" : "MISS → check L2") : "idle");
+
+    const l2S = boxStyle("l2arc", "var(--data)");
+    svg.append("rect").attr("x", 364).attr("y", 26).attr("width", 132).attr("height", 76).attr("rx", 6)
+      .attr("fill", l2S.fill).attr("stroke", l2S.stroke).attr("stroke-width", l2S.sw);
+    svg.append("text").attr("x", 430).attr("y", 45).attr("text-anchor", "middle")
+      .style("font", "600 11px var(--mono)").attr("fill", activeBoxes.has("l2arc") ? "var(--data)" : "var(--muted)").text("L2ARC (NVMe)");
+    svg.append("text").attr("x", 430).attr("y", 62).attr("text-anchor", "middle")
+      .style("font", "9.5px var(--mono)").attr("fill", "var(--muted)").text("Optional read SSD");
+    svg.append("text").attr("x", 430).attr("y", 82).attr("text-anchor", "middle")
+      .style("font", "600 9.8px var(--mono)").attr("fill", mode === "read" && readHit === "l2arc" ? "var(--rec)" : "var(--muted)")
+      .text(mode === "read" && readHit === "l2arc" ? "HIT (~100 µs)" : mode === "read" && readHit === "disk" ? "MISS → pool" : "unused");
+
+    // Column 2, Tier 2 (Write RAM lane): Dirty TXG Buffer
+    const txgS = boxStyle("txg", crashReplay ? "var(--fail)" : "var(--ink)");
+    svg.append("rect").attr("x", 204).attr("y", 118).attr("width", 292).attr("height", 58).attr("rx", 6)
+      .attr("fill", crashReplay ? "#fbecec" : txgS.fill).attr("stroke", txgS.stroke).attr("stroke-width", txgS.sw)
+      .attr("stroke-dasharray", crashReplay ? "4 2" : null);
+    svg.append("text").attr("x", 350).attr("y", 139).attr("text-anchor", "middle")
+      .style("font", "600 11.5px var(--mono)").attr("fill", crashReplay ? "var(--fail)" : activeBoxes.has("txg") ? "var(--ink)" : "var(--muted)")
+      .text("RAM: Dirty TXG Buffer (volatile)");
+    svg.append("text").attr("x", 350).attr("y", 159).attr("text-anchor", "middle")
+      .style("font", "9.5px var(--mono)").attr("fill", crashReplay ? "var(--fail)" : mode === "async" ? "var(--rec)" : "var(--muted)")
+      .text(crashReplay ? "WIPED ON POWER LOSS (unflushed TXG lost)"
+        : mode === "async" ? "instant ACK (~5 µs) · batches ~5s CoW flush"
+        : mode.startsWith("sync") ? "batches ~5s TXG flush (cannot ack fsync)"
+        : "idle during reads");
+
+    // Column 2, Tier 3 (Sync log lane): SLOG PLP SSD
+    const slS = boxStyle("slog", crashReplay ? "var(--parity)" : "var(--rec)");
+    svg.append("rect").attr("x", 204).attr("y", 204).attr("width", 292).attr("height", 58).attr("rx", 6)
+      .attr("fill", slS.fill).attr("stroke", slS.stroke).attr("stroke-width", slS.sw)
+      .attr("stroke-dasharray", mode === "sync_no_slog" ? "4 3" : null);
+    svg.append("text").attr("x", 350).attr("y", 224).attr("text-anchor", "middle")
+      .style("font", "600 11.5px var(--mono)")
+      .attr("fill", activeBoxes.has("slog") ? (crashReplay ? "var(--parity)" : "var(--rec)") : "var(--muted)")
+      .text("SLOG — Dedicated ZIL (PLP NVMe SSD)");
+    svg.append("text").attr("x", 350).attr("y", 244).attr("text-anchor", "middle")
+      .style("font", "600 9.5px var(--mono)")
+      .attr("fill", mode === "async" ? "var(--parity)" : mode === "sync_slog" ? (crashReplay ? "var(--parity)" : "var(--rec)") : "var(--muted)")
+      .text(mode === "read" ? "unused on reads"
+        : mode === "async" ? "BYPASSED (async writes skip SLOG)"
+        : mode === "sync_no_slog" ? "not installed (falls back to on-pool ZIL)"
+        : crashReplay ? "SURVIVES POWER CUT → REPLAYS ON BOOT"
+        : "durable ACK (~80 µs) · discarded after TXG");
+
+    // Column 3: Main Pool Disks
+    const plS = boxStyle("pool", mode === "sync_no_slog" ? "var(--fail)" : "var(--data)");
+    svg.append("rect").attr("x", 564).attr("y", 26).attr("width", 142).attr("height", 236).attr("rx", 6)
+      .attr("fill", plS.fill).attr("stroke", plS.stroke).attr("stroke-width", plS.sw);
+    svg.append("text").attr("x", 635).attr("y", 48).attr("text-anchor", "middle")
+      .style("font", "600 12px var(--sans)").attr("fill", "var(--ink)").text("Main Pool Disks");
+    svg.append("text").attr("x", 635).attr("y", 64).attr("text-anchor", "middle")
+      .style("font", "9.5px var(--mono)").attr("fill", "var(--muted)").text("vdevs (HDD / SSD)");
+
+    svg.append("rect").attr("x", 574).attr("y", 76).attr("width", 122).attr("height", 96).attr("rx", 4)
+      .attr("fill", "#fafaf7").attr("stroke", "#d8d6ce");
+    svg.append("text").attr("x", 635).attr("y", 112).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", "var(--data)").text("CoW Data");
+    svg.append("text").attr("x", 635).attr("y", 128).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", "var(--data)").text("Stripes");
+    svg.append("text").attr("x", 635).attr("y", 148).attr("text-anchor", "middle")
+      .style("font", "9.3px var(--mono)").attr("fill", "var(--muted)")
+      .text(crashReplay ? "replayed safely" : mode === "read" ? "~8 ms seek" : "sequential TXG");
+
+    svg.append("rect").attr("x", 574).attr("y", 184).attr("width", 122).attr("height", 66).attr("rx", 4)
+      .attr("fill", mode === "sync_no_slog" ? "rgba(201,42,42,0.08)" : "#fafaf7")
+      .attr("stroke", mode === "sync_no_slog" ? "var(--fail)" : "#d8d6ce");
+    svg.append("text").attr("x", 635).attr("y", 206).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", mode === "sync_no_slog" ? "var(--fail)" : "var(--muted)").text("On-Pool ZIL");
+    svg.append("text").attr("x", 635).attr("y", 224).attr("text-anchor", "middle")
+      .style("font", "600 9.3px var(--mono)").attr("fill", mode === "sync_no_slog" ? "var(--fail)" : "var(--muted)")
+      .text(mode === "sync_no_slog" ? "DOUBLE WRITE!" : "unused");
+    svg.append("text").attr("x", 635).attr("y", 239).attr("text-anchor", "middle")
+      .style("font", "9px var(--mono)").attr("fill", "var(--muted)")
+      .text(mode === "sync_no_slog" ? "(stalls fsync)" : "(SLOG or async)");
+
+    // Helper: draw arrow + optional animated dot along clean open corridors
+    const flow = (dStr, col, markerId, delayMs, durMs, label, lx, ly, dashed = false) => {
+      const p = svg.append("path").attr("d", dStr).attr("fill", "none")
+        .attr("stroke", col).attr("stroke-width", 2.2)
+        .attr("stroke-dasharray", dashed ? "5 3" : null)
+        .attr("marker-end", `url(#${markerId})`);
+      if (label) {
+        svg.append("text").attr("x", lx).attr("y", ly).attr("text-anchor", "middle")
+          .style("font", "600 9.5px var(--mono)").attr("fill", col).text(label);
+      }
+      if (animate) {
+        const node = p.node();
+        const len = node.getTotalLength();
+        const dot = svg.append("circle").attr("r", 4.5).attr("fill", col).attr("opacity", 0);
+        dot.transition().delay(delayMs).duration(20).attr("opacity", 1)
+          .transition().duration(durMs).ease(d3.easeLinear)
+          .attrTween("transform", () => t => {
+            const pt = node.getPointAtLength(t * len);
+            return `translate(${pt.x},${pt.y})`;
+          })
+          .transition().duration(80).attr("opacity", 0);
+      }
+    };
+
+    // Draw completely unobstructed paths in dedicated corridors
+    if (mode === "read") {
+      flow("M136,54 L202,54", "var(--rec)", "arr-r", 0, 300, "1. lookup", 170, 47);
+      if (readHit === "arc") {
+        flow("M202,76 L138,76", "var(--rec)", "arr-r", 320, 300, "2. HIT!", 170, 91);
+      } else if (readHit === "l2arc") {
+        flow("M336,64 L362,64", "var(--rec)", "arr-r", 320, 260, "2", 349, 56);
+        flow("M430,26 L430,12 L270,12 L270,24", "var(--rec)", "arr-r", 620, 480, "3. L2ARC hit → populate ARC", 350, 9);
+        flow("M202,76 L138,76", "var(--rec)", "arr-r", 1140, 300, "4. return", 170, 91);
+      } else {
+        flow("M336,64 L362,64", "var(--rec)", "arr-r", 320, 220, "miss", 349, 56, true);
+        flow("M496,86 L572,86", "var(--rec)", "arr-r", 560, 420, "2. seek", 530, 78);
+        flow("M635,26 L635,12 L270,12 L270,24", "var(--rec)", "arr-r", 1020, 720, "3. disk read (~8 ms) → fill ARC", 452, 9);
+        flow("M202,76 L138,76", "var(--rec)", "arr-r", 1780, 300, "4. return", 170, 91);
+      }
+    } else if (mode === "async") {
+      flow("M136,138 L202,138", "var(--ink)", "arr-w", 0, 360, "1. write", 170, 131);
+      flow("M202,158 L138,158", "var(--rec)", "arr-r", 380, 340, "2. ~5 µs", 170, 173);
+      flow("M496,144 L572,144", "var(--ink)", "arr-w", 800, 620, "3. TXG", 530, 136, true);
+    } else if (mode === "sync_no_slog") {
+      flow("M136,138 L202,138", "var(--ink)", "arr-w", 0, 320, "1. fsync", 170, 131);
+      flow("M496,162 L528,162 L528,214 L572,214", "var(--ink)", "arr-w", 340, 680, "2. ZIL", 548, 206);
+      flow("M572,230 L516,230 L516,188 L170,188 L170,162 L138,162", "var(--parity)", "arr-o", 1060, 740, "3. slow ACK (~10 ms)", 350, 198);
+      flow("M496,136 L572,136", "var(--ink)", "arr-w", 1860, 600, "4. TXG", 530, 128, true);
+    } else if (mode === "sync_slog" && !crashReplay) {
+      flow("M136,138 L202,138", "var(--ink)", "arr-w", 0, 300, "1. fsync", 170, 131);
+      flow("M330,176 L330,202", "var(--ink)", "arr-w", 320, 260, "2. ZIL", 304, 194);
+      flow("M370,202 L370,176", "var(--rec)", "arr-r", 600, 260, "3. ~80 µs", 405, 194);
+      flow("M202,158 L138,158", "var(--rec)", "arr-r", 880, 300, "4. ACK!", 170, 173);
+      flow("M496,144 L572,144", "var(--ink)", "arr-w", 1240, 600, "5. TXG", 530, 136, true);
+    } else {
+      // Crash replay cleanly from SLOG -> Main Pool CoW Data Stripes
+      flow("M496,232 L530,232 L530,144 L572,144", "var(--parity)", "arr-o", 120, 920, "REPLAY!", 530, 248);
+    }
+
+    // Bottom legend
+    const footerTxt = mode === "read"
+      ? "Read latency: RAM ARC (~100 ns)  <<  NVMe L2ARC (~100 µs)  <<  Pool HDDs (~8 ms)"
+      : mode === "async"
+        ? "Async write: acknowledged from RAM (~5 µs); flushed sequentially to pool in TXGs — SLOG never touched"
+        : mode === "sync_no_slog"
+          ? "Sync write without SLOG: double write to main pool disks (random ZIL + sequential TXG) stalls fsync (~10 ms)"
+          : crashReplay
+            ? "Power-loss recovery: volatile RAM TXG lost, but PLP SLOG preserved committed fsyncs and replays them to pool"
+            : "Sync write with PLP SLOG: fast fsync ACK (~80 µs); data still flushes in TXG, then SLOG block is discarded";
+    svg.append("text").attr("x", W / 2).attr("y", H - 8).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", "var(--muted)").text(footerTxt);
+
+    // Status & explanation
+    const meta = {
+      read: {
+        cls: readHit === "disk" ? "warn" : "ok",
+        st: readHit === "arc" ? "RAM ARC hit (~100 ns)" : readHit === "l2arc" ? "NVMe L2ARC hit (~100 µs)" : "Pool disk read (~8 ms) + populate ARC",
+        txt: readHit === "arc"
+          ? "ARC serves hot reads directly from RAM (~100 ns), balancing recently used (MRU) and frequently used (MFU) lists so one-time sequential scans do not evict your working set."
+          : readHit === "l2arc"
+            ? "On an ARC miss, ZFS checks L2ARC (~100 µs NVMe). Watch the RAM trade-off: every block indexed in L2ARC consumes ~70–100 bytes of header inside RAM ARC, so add RAM before adding L2ARC."
+            : "When both ARC and L2ARC miss, ZFS reads from the main pool vdevs (~8 ms on HDDs), verifies the Merkle checksum, returns the data, and caches it into ARC.",
+      },
+      async: {
+        cls: "ok",
+        st: "Async write: ~5 µs ACK (SLOG bypassed)",
+        txt: "Asynchronous writes accumulate in RAM and return immediately. Every ~5 seconds ZFS sorts and flushes them as one sequential CoW Transaction Group (TXG) to the main pool disks. A SLOG does nothing for async writes.",
+      },
+      sync_no_slog: {
+        cls: "warn",
+        st: "Sync write (no SLOG): ~10 ms ACK + double pool write",
+        txt: "When a database or NFS client calls fsync(), ZFS cannot wait 5 seconds for the next TXG. Without a SLOG, ZFS writes the ZIL record to the slow main pool disks before acknowledging, then writes the same data a SECOND time when the TXG flushes — crushing sync IOPS.",
+      },
+      sync_slog: crashReplay
+        ? {
+            cls: "warn",
+            st: "Crash recovery: PLP SLOG replays uncommitted fsyncs",
+            txt: "Power died before the 5-second TXG flushed RAM to the main pool. Because the SLOG SSD has hardware Power-Loss Protection (PLP) capacitors, every acknowledged fsync() survived on the SLOG; on reboot ZFS reads the SLOG (the ONLY time SLOG is ever read) and replays those records cleanly into the pool.",
+          }
+        : {
+            cls: "ok",
+            st: "Sync write + PLP SLOG: ~80 µs ACK (~100× faster)",
+            txt: "With a dedicated PLP NVMe SLOG, fsync() logs synchronously to the SLOG (~80 µs) and acknowledges immediately. The actual data still flushes sequentially from RAM to the main pool in the next TXG, after which the SLOG entry is discarded without ever being read.",
+          },
+    }[mode];
+
+    status.attr("class", "status " + meta.cls).text(meta.st);
+    explain.text(meta.txt);
+  }
+  render(true);
+}
+
+// --- 10.4 Workload Tuning & Operational Pitfalls Simulator ---
+function tuneView(el) {
+  const WORKLOADS = [
+    { id: "pg", label: "PostgreSQL (8 KB OLTP)", ioKB: 8, random: true, lz4: 1.5, zstd: 1.85, bestRec: 8, bestComp: "lz4", desc: "Random 8 KB database pages" },
+    { id: "mysql", label: "MySQL InnoDB (16 KB)", ioKB: 16, random: true, lz4: 1.6, zstd: 2.0, bestRec: 16, bestComp: "lz4", desc: "Random 16 KB InnoDB pages" },
+    { id: "vm", label: "VM ZVOL (64 KB)", ioKB: 64, random: true, lz4: 1.7, zstd: 2.15, bestRec: 64, bestComp: "lz4", desc: "Random 64 KB guest blocks (volblocksize)" },
+    { id: "backup", label: "Backups / Logs (1 MB+)", ioKB: 1024, random: false, lz4: 1.9, zstd: 2.6, bestRec: 1024, bestComp: "zstd", desc: "Large sequential multi-MB streams" },
+  ];
+
+  let wlId = "pg";
+  let recKB = 128; // intentionally starts at ZFS default 128 KB so PostgreSQL 16x trap is immediately visible
+  let ashift = 12;
+  let comp = "lz4";
+  let fillPct = 55;
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const wBtns = WORKLOADS.map(w =>
+    bar.append("button").text(w.label).on("click", () => {
+      wlId = w.id;
+      recKB = 128; ashift = 12; comp = "lz4"; fillPct = 55;
+      syncInputs();
+      render();
+    })
+  );
+  const status = bar.append("span").attr("class", "status");
+
+  const ctl = root.append("div").attr("class", "tree-controls");
+  const makeSel = (lbl, opts, onChange) => {
+    const wrap = ctl.append("span").attr("class", "tree-lvl");
+    wrap.append("span").attr("class", "lvl-tag").text(lbl);
+    const sel = wrap.append("select").on("change", function () { onChange(this.value); render(); });
+    opts.forEach(([val, txt]) => sel.append("option").attr("value", val).text(txt));
+    return sel;
+  };
+  const recSel = makeSel("recordsize", [
+    [8, "8 KB"], [16, "16 KB"], [64, "64 KB"], [128, "128 KB (default)"], [1024, "1 MB"],
+  ], v => { recKB = +v; });
+  const ashSel = makeSel("ashift", [
+    [9, "9 (512 B)"], [12, "12 (4 KB)"], [13, "13 (8 KB)"],
+  ], v => { ashift = +v; });
+  const cmpSel = makeSel("comp", [
+    ["off", "off"], ["lz4", "lz4 (default)"], ["zstd", "zstd"],
+  ], v => { comp = v; });
+
+  const fillWrap = ctl.append("span").attr("class", "tree-lvl");
+  fillWrap.append("span").attr("class", "lvl-tag").text("fill");
+  const fillIn = fillWrap.append("input").attr("type", "range").attr("min", 30).attr("max", 95).attr("step", 5)
+    .style("width", "74px").on("input", function () { fillPct = +this.value; render(); });
+  const fillOut = fillWrap.append("span").style("font-weight", "600").style("min-width", "32px");
+
+  ctl.append("button").attr("class", "mini-btn").style("margin-left", "auto").text("Apply recommended")
+    .on("click", () => {
+      const w = WORKLOADS.find(x => x.id === wlId);
+      recKB = w.bestRec; ashift = 12; comp = w.bestComp; fillPct = 55;
+      syncInputs();
+      render();
+    });
+
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function syncInputs() {
+    recSel.property("value", String(recKB));
+    ashSel.property("value", String(ashift));
+    cmpSel.property("value", comp);
+    fillIn.property("value", String(fillPct));
+  }
+  syncInputs();
+
+  function render() {
+    const w = WORKLOADS.find(x => x.id === wlId);
+    wBtns.forEach((b, i) => b.classed("active", WORKLOADS[i].id === wlId));
+    fillOut.text(`${fillPct}%`);
+    svgWrap.html("");
+
+    // Exact 6-disk raidz2 (4D + 2P, p+1 = 3 allocation multiple) on 4 KB physical drives
+    const evalConfig = (rKB, ash, cmp, fill) => {
+      const sKB = Math.pow(2, ash) / 1024;
+      const cRaw = cmp === "off" ? 1 : (cmp === "lz4" ? w.lz4 : w.zstd);
+      const cEff = cmp === "off" ? 1 : Math.max(1.05, 1 + (cRaw - 1) * (rKB >= 64 ? 1 : rKB >= 16 ? 0.85 : 0.7));
+      const pKB = Math.max(sKB, Math.ceil((rKB / cEff) / sKB) * sKB);
+      const dS = pKB / sKB;
+      const pS = Math.ceil(dS / 4) * 2;
+      const aS = Math.ceil((dS + pS) / 3) * 3;
+      const allocKB = aS * sKB;
+      const rAmp = w.random ? Math.max(1, rKB / w.ioKB) : (rKB < 128 ? 1.25 : 1);
+      const ashPen = ash === 9 ? 2.5 : 1;
+      const fragPen = fill <= 80 ? 1 : 1 + ((fill - 80) / 15) * 1.2;
+      const wAmp = rAmp * (allocKB / rKB) * ashPen * fragPen;
+      const cpuF = cmp === "zstd" ? 0.88 : cmp === "lz4" ? 0.99 : 1.0;
+      const seqPen = !w.random && rKB < 128 ? (rKB === 8 ? 0.45 : rKB === 16 ? 0.6 : 0.82) : 1.0;
+      const rawSpeed = (1 / wAmp) * cpuF * seqPen;
+      return { sectorKB: sKB, dSec: dS, pSec: pS, aSec: aS, rawAllocKB: allocKB, spaceEffPct: (rKB / allocKB) * 100, fragPenalty: fragPen, writeAmp: wAmp, rawSpeed };
+    };
+
+    const cur = evalConfig(recKB, ashift, comp, fillPct);
+    const opt = evalConfig(w.bestRec, 12, w.bestComp, 55);
+    const { sectorKB, dSec, pSec, aSec, spaceEffPct, fragPenalty, writeAmp } = cur;
+    const relThroughput = Math.min(140, Math.max(4, Math.round((cur.rawSpeed / opt.rawSpeed) * 100)));
+
+    // Diagnostics / pitfall detector
+    const issues = [];
+    if (ashift === 9) {
+      issues.push({ sev: "bad", msg: "TRAP: ashift=9 (512 B) on 4 KB physical drives causes permanent drive-firmware RMW (~2.5× slower). Cannot be fixed without destroying the vdev." });
+    }
+    if (w.random && recKB > w.ioKB) {
+      issues.push({ sev: "bad", msg: `TRAP: recordsize (${recKB} KB) > ${w.ioKB} KB ${w.label.split(" ")[0]} page → updating 1 page rewrites all ${recKB} KB (${recKB / w.ioKB}× CoW record amp).` });
+    }
+    if (!w.random && recKB < 128) {
+      issues.push({ sev: "warn", msg: `WARN: small recordsize (${recKB} KB) on 1 MB+ sequential streams increases metadata overhead and weakens compression — use 1 MB.` });
+    }
+    if (fillPct > 80) {
+      issues.push({ sev: "bad", msg: `TRAP: Pool fill at ${fillPct}% (> 80%) forces CoW allocator into fragmented free gaps (${fragPenalty.toFixed(1)}× write slowdown).` });
+    }
+    if (spaceEffPct < 55) {
+      issues.push({ sev: "warn", msg: `WARN: ${recKB} KB records with ashift=${ashift} (${sectorKB} KB sectors) drop 6-disk raidz2 space efficiency to ${spaceEffPct.toFixed(0)}% (mirror vdevs fit tiny random I/O better).` });
+    }
+    if (comp === "off") {
+      issues.push({ sev: "warn", msg: "TIP: Enabling lz4 compression typically shrinks disk writes AND speeds up I/O with negligible CPU overhead." });
+    }
+    if (issues.length === 0) {
+      issues.push({ sev: "ok", msg: `WELL TUNED: ${recKB === 1024 ? "1 MB" : recKB + " KB"} recordsize matches ${w.desc}, ashift=${ashift} aligns with 4K drives, and ${comp.toUpperCase()} cuts physical I/O.` });
+    }
+
+    const worstSev = issues.some(i => i.sev === "bad") ? "bad" : issues.some(i => i.sev === "warn") ? "warn" : "ok";
+
+    const W = 700, LEFT = 196, BAR_W = 296, H = 152;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    const rows = [
+      {
+        lbl: "CoW Write Amplification",
+        val: writeAmp,
+        max: 24,
+        txt: `${writeAmp.toFixed(1)}× raw/logical`,
+        col: writeAmp > 4 ? "var(--fail)" : writeAmp > 2.2 ? "var(--parity)" : "var(--rec)",
+      },
+      {
+        lbl: "6-Disk RAID-Z2 Efficiency",
+        val: Math.min(140, spaceEffPct),
+        max: 140,
+        txt: `${spaceEffPct.toFixed(0)}% (${dSec}D+${pSec}P → ${aSec}s)`,
+        col: spaceEffPct < 55 ? "var(--parity)" : spaceEffPct >= 66 ? "var(--rec)" : "var(--data)",
+        refVal: 66.7,
+        refLbl: "67% raw Z2",
+      },
+      {
+        lbl: "Relative Throughput",
+        val: Math.min(140, relThroughput),
+        max: 140,
+        txt: `${relThroughput}% of tuned baseline`,
+        col: relThroughput < 45 ? "var(--fail)" : relThroughput < 80 ? "var(--parity)" : "var(--rec)",
+        refVal: 100,
+        refLbl: "100%",
+      },
+    ];
+
+    rows.forEach((r, i) => {
+      const y = 20 + i * 42;
+      svg.append("text").attr("class", "disk-label").attr("x", LEFT - 10).attr("y", y + 16).attr("text-anchor", "end").text(r.lbl);
+      svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", BAR_W).attr("height", 22).attr("rx", 3)
+        .attr("fill", "#f0efe9");
+      const wPx = Math.max(4, Math.min(BAR_W, (r.val / r.max) * BAR_W));
+      svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", wPx).attr("height", 22).attr("rx", 3)
+        .attr("fill", r.col);
+      if (r.refVal) {
+        const rx = LEFT + (r.refVal / r.max) * BAR_W;
+        svg.append("line").attr("x1", rx).attr("x2", rx).attr("y1", y - 3).attr("y2", y + 25)
+          .attr("stroke", "#6b6d70").attr("stroke-dasharray", "3 2").attr("stroke-width", 1.2);
+        svg.append("text").attr("x", rx).attr("y", y - 5).attr("text-anchor", "middle")
+          .style("font", "9px var(--mono)").attr("fill", "var(--muted)").text(r.refLbl);
+      }
+      svg.append("text").attr("x", LEFT + BAR_W + 10).attr("y", y + 15)
+        .style("font", "600 11px var(--mono)").attr("fill", "var(--ink)").text(r.txt);
+    });
+
+    status.attr("class", "status " + worstSev)
+      .text(worstSev === "bad" ? `Pitfall detected (${writeAmp.toFixed(1)}× write amp)`
+        : worstSev === "warn" ? `Suboptimal (${spaceEffPct.toFixed(0)}% eff · ${relThroughput}% speed)`
+        : `Tuned (${writeAmp.toFixed(1)}× amp · ${spaceEffPct.toFixed(0)}% eff)`);
+
+    explain.text(issues.map(i => `• ${i.msg}`).join("\n"));
+  }
+  render();
+}
+
+topoView(document.getElementById("topo-viz"));
+merkleView(document.getElementById("merkle-viz"));
+pipeView(document.getElementById("pipe-viz"));
+tuneView(document.getElementById("tune-viz"));

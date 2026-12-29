@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 10: ZFS Deep Dive</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <a href="chapter9.html">Ch 9</a> · <b>Ch 10</b> · <a href="glossary.html">Glossary</a></span></span>
+  <nav>
+    <a href="#topology">Topology</a><a href="#cow-merkle">CoW &amp; Snapshots</a><a href="#pipeline">ARC &amp; SLOG</a><a href="#tuning">Tuning &amp; Pitfalls</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 10</p>
+  <h1>ZFS Deep Dive</h1>
+  <p class="lede">Chapter 9 mapped RAID concepts onto ZFS. To actually design and run a ZFS pool safely in production, you need four mental models: <b>vdev failure domains</b>, the <b>CoW Merkle tree</b>, the <b>ARC/ZIL/SLOG pipeline</b>, and <b>workload tuning</b>.</p>
+</section>
+
+<section id="topology" class="level">
+  <h2><span class="tag">10.1</span> Pool topology &amp; vdev design rules</h2>
+  <p>A <code>zpool</code> stripes data dynamically across all of its data <code>vdevs</code> — just like RAID 0 sits across sub-arrays in RAID 10, 50, or 60. That gives ZFS one ironclad rule:</p>
+  <ul class="facts">
+    <li><b>Losing any single data vdev loses the entire zpool:</b> redundancy lives <i>inside</i> each vdev, never across vdevs. Adding one unmirrored disk to a 10-disk RAID-Z2 pool turns the entire pool into a single point of failure.</li>
+    <li><b>Random IOPS scales with vdev count, not disk count:</b> a <code>6 × 2-way mirror</code> pool delivers ~6 disks' random write IOPS (and ~12× read IOPS), while one wide <code>12-disk raidz2</code> vdev delivers ~1 disk's random IOPS.</li>
+    <li><b>Capacity vs resilver speed:</b> wide RAID-Z2/Z3 vdevs maximize usable terabytes (75–83%), whereas mirror vdevs trade capacity (50%) for faster resilvers, higher IOPS, and trivial 2-disk expansion.</li>
+  </ul>
+  <p class="viz-caption"><b>Pick a 12-disk topology (12 × 10 TB)</b> and <b>click disks to fail them</b> to compare usable capacity, random IOPS, and vdev failure domains.</p>
+  <div class="viz" id="topo-viz"></div>
+  <div class="aside">
+    <p><b>Two expansion caveats to know before buying disks:</b> (1) When you add a fresh vdev to a nearly full pool, ZFS's free-space-weighted allocator sends almost all new writes to the new vdev until old data turns over, creating a temporary I/O hotspot. (2) OpenZFS 2.3+ supports single-disk <b>RAID-Z width expansion</b>, which reflows data onto the new disk — but <i>pre-existing</i> blocks keep their original data-to-parity ratio (e.g. <code>3D+1P</code> instead of <code>4D+1P</code>) until rewritten; only newly written data enjoys the wider ratio.</p>
+  </div>
+</section>
+
+<section id="cow-merkle" class="level">
+  <h2><span class="tag">10.2</span> CoW, Merkle trees, snapshots, clones &amp; incremental replication</h2>
+  <p>Every block in a ZFS pool is part of a single self-verifying <b>Merkle tree</b> rooted at an <b>uberblock</b>. Each parent block stores both the physical address and the cryptographic/Fletcher checksum of its children. Whenever a Transaction Group (TXG) modifies data:</p>
+  <ul class="facts">
+    <li><b>Atomic CoW commit:</b> ZFS writes the modified leaf block into free space, then writes new parent pointers with updated hashes all the way up to a new uberblock — never overwriting live blocks in place.</li>
+    <li><b>Zero-cost snapshots (and the deletion trap):</b> taking a snapshot merely pins the current uberblock (0 extra data blocks). Modifying or <i>deleting</i> a file in the live dataset only unlinks it from the new tree — the old blocks remain pinned by the snapshot, so <b>deleting a snapshotted file frees 0 bytes</b> until the snapshot is destroyed.</li>
+    <li><b>Instant clones &amp; O(changed) replication:</b> a <b>clone</b> is a writable branch off a snapshot (0 bytes until diverged). For backups, <code>zfs send -i @snap1 @snap2</code> compares two Merkle roots and skips any subtree whose parent hash matches — shipping only changed blocks without scanning millions of files.</li>
+  </ul>
+  <p class="viz-caption"><b>Step through CoW edits, snapshots, deletions, clones, and incremental <code>zfs send</code></b> to watch how blocks are shared, pinned, or freed.</p>
+  <div class="viz" id="merkle-viz"></div>
+</section>
+
+<section id="pipeline" class="level">
+  <h2><span class="tag">10.3</span> Caching &amp; write pipeline (ARC, L2ARC, ZIL, SLOG)</h2>
+  <p>ZFS separates read caching, asynchronous batching, and synchronous crash durability into distinct components that are frequently confused:</p>
+  <ul class="facts">
+    <li><b>ARC &amp; L2ARC (reads):</b> the <b>Adaptive Replacement Cache (ARC)</b> keeps hot recently- and frequently-used blocks in system RAM (~100 ns). An optional <b>Level 2 Adaptive Replacement Cache (L2ARC)</b> spills evicted blocks onto a fast NVMe SSD (~100 µs) — but every L2ARC block still requires a ~70–100 byte header inside RAM ARC.</li>
+    <li><b>TXGs (async writes):</b> normal asynchronous writes land in RAM and acknowledge in microseconds, then flush sequentially to pool disks in batched Transaction Groups every ~5 seconds.</li>
+    <li><b>ZIL &amp; SLOG (sync writes only):</b> when an application calls <code>fsync()</code> (databases, NFS sync, VM flushes), ZFS must commit the write to non-volatile storage before returning. It logs the record to the <b>ZFS Intent Log (ZIL)</b> — either on the slow main pool disks (causing a double write) or on a dedicated <b>Separate Intent Log (SLOG)</b> SSD. The SLOG is <b>only ever read during crash recovery</b> after an unclean shutdown.</li>
+  </ul>
+  <p class="viz-caption"><b>Select an I/O path</b> to animate where data travels, when the application gets its acknowledgment, and what each cache device actually does.</p>
+  <div class="viz" id="pipe-viz"></div>
+  <div class="aside">
+    <p><b>Three common ZFS hardware myths to avoid:</b></p>
+    <p>1. <b>"SLOG speeds up all writes."</b> False — async writes bypass the SLOG completely. Only synchronous (<code>fsync</code> / <code>O_SYNC</code>) workloads benefit.</p>
+    <p>2. <b>"Add a huge L2ARC SSD instead of more RAM."</b> Dangerous — L2ARC index headers eat RAM ARC; an oversized L2ARC on a low-RAM host shrinks fast RAM cache and can make reads <i>slower</i>.</p>
+    <p>3. <b>"Any cheap NVMe makes a great SLOG."</b> Dangerous — without enterprise <b>Power-Loss Protection (PLP)</b> capacitors, consumer SSDs either stall on flush barriers or silently lose committed <code>fsync</code> transactions on power cut.</p>
+  </div>
+</section>
+
+<section id="tuning" class="level">
+  <h2><span class="tag">10.4</span> Workload tuning &amp; operational pitfalls</h2>
+  <p>Default ZFS settings (<code>recordsize=128 KB</code>, <code>compression=lz4</code>, <code>ashift=12</code>) work well for general files, but mismatching them to a database or running a pool nearly full causes severe write amplification:</p>
+  <ul class="facts">
+    <li><b>Match <code>recordsize</code> (or ZVOL <code>volblocksize</code>) to workload I/O:</b> updating an 8 KB PostgreSQL page inside a 128 KB record forces ZFS to read, modify, re-checksum, and CoW-write all 128 KB — <b>16× write amplification</b>. Set <code>recordsize=8K</code>/<code>16K</code> for OLTP databases, <code>64K</code> for VM images, and <code>1M</code> for sequential backups or media.</li>
+    <li><b>Permanent <code>ashift</code> alignment:</b> setting <code>ashift=9</code> (512 B) on modern 4 KB drives causes permanent internal drive RMW and cannot be changed without recreating the vdev. Use <code>ashift=12</code> (4 KB) for HDDs/standard SSDs, or <code>ashift=13</code> (8 KB) when an SSD's native page size requires it.</li>
+    <li><b>Inline compression (<code>LZ4</code> / <code>ZSTD</code>):</b> Lempel–Ziv 4 (<code>LZ4</code>) is so fast that compressing records before disk write typically <i>increases</i> effective throughput while eliminating <code>recordsize</code> tail padding; Zstandard (<code>ZSTD</code>) trades extra CPU for tighter ratios on archives.</li>
+    <li><b>Keep ~20% free headroom:</b> above <b>~80% pool fullness</b>, ZFS's CoW allocator struggles to find contiguous free extents, causing fragmentation and sharp write-latency spikes.</li>
+  </ul>
+  <p class="viz-caption"><b>Choose a workload preset</b> and adjust <code>recordsize</code>, <code>ashift</code>, compression, and pool fill to inspect live write amplification, 6-disk RAID-Z2 efficiency, and configuration traps.</p>
+  <div class="viz" id="tune-viz"></div>
+  <div class="aside">
+    <p><b>Scrubs &amp; the Deduplication (DDT) trap:</b> schedule monthly <b><code>zpool scrub</code></b> passes so ZFS reads every block, verifies its Merkle hash, and self-heals Latent Sector Errors before a disk fails. And almost never enable inline deduplication (<code>dedup=on</code>): ZFS's <b>Deduplication Table (DDT)</b> tracks hashes for every unique block and can consume gigabytes of RAM per terabyte of pool data — if the DDT spills out of RAM onto disk, pool write performance collapses. Rely on <code>LZ4</code>/<code>ZSTD</code> compression and CoW clones instead.</p>
+  </div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 10 draft · <a href="chapter9.html">← Chapter 9: From RAID to ZFS</a> · <a href="glossary.html">Glossary →</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter10.js"></script>
+</body>
+</html>
