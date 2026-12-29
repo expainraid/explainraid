@@ -8,10 +8,10 @@ function collapseView(el) {
       classic: [
         { k: "Filesystem (ext4)", v: "Only 20% full (3.2 TB live)", col: "var(--data)" },
         { k: "Volume Manager (LVM)", v: "Opaque extents", col: "var(--muted)" },
-        { k: "Block RAID (md)", v: "Rebuilds ALL 16 TB (blind to free space)", col: "var(--fail)" },
+        { k: "Block RAID (md)", v: "Rebuilds ALL 16 TB (blind to free)", col: "var(--fail)" },
       ],
       zfsTitle: "Allocated-only resilver",
-      zfsSteps: ["Allocator walks live metadata tree", "Skips 12.8 TB of unallocated space", "Copies only 3.2 TB (~5× faster recovery)"],
+      zfsSteps: ["Walks live metadata tree", "Skips 12.8 TB of free space", "Copies 3.2 TB (~5× faster)"],
       note: "Classic block RAID copies empty/deleted sectors blindly. Because ZFS owns both the filesystem and redundancy, resilvering only reconstructs allocated blocks.",
     },
     {
@@ -19,32 +19,32 @@ function collapseView(el) {
       classic: [
         { k: "Filesystem (ext4)", v: "Journals FS metadata only", col: "var(--data)" },
         { k: "Volume Manager (LVM)", v: "Passes partial writes through", col: "var(--muted)" },
-        { k: "Block RAID (md)", v: "Torn stripe (D_new + P_old) → WRITE HOLE", col: "var(--fail)" },
+        { k: "Block RAID (md)", v: "Torn stripe (D_new + P_old) → HOLE", col: "var(--fail)" },
       ],
       zfsTitle: "Atomic CoW commit",
-      zfsSteps: ["Writes new data + parity to FREE space", "Old stripe untouched on disk", "Crash before pointer flip → discards partial write cleanly"],
+      zfsSteps: ["Writes data + parity to FREE space", "Old stripe untouched on disk", "Crash → discards partial write"],
       note: "Because ZFS never overwrites live stripes in place, a power outage mid-write can never tear an existing stripe's parity — no BBU card required.",
     },
     {
       id: "rot", label: "3. Silent Bit Flip",
       classic: [
-        { k: "Filesystem (ext4)", v: "No data checksums → returns bad bytes!", col: "var(--fail)" },
+        { k: "Filesystem (ext4)", v: "No checksums → returns bad bytes!", col: "var(--fail)" },
         { k: "Volume Manager (LVM)", v: "No integrity layer", col: "var(--muted)" },
-        { k: "Block RAID (md)", v: "Mismatch found on scrub, cannot tell who lied", col: "var(--fail)" },
+        { k: "Block RAID (md)", v: "Mismatch found, cannot tell who lied", col: "var(--fail)" },
       ],
       zfsTitle: "Merkle checksum + self-heal",
-      zfsSteps: ["Parent pointer verifies child block hash on read", "Detects corrupted disk immediately", "Reconstructs good block from parity & overwrites bad disk"],
+      zfsSteps: ["Parent verifies child hash on read", "Pinpoints corrupted disk immediately", "Rebuilds & overwrites bad sector"],
       note: "Storing checksums in parent metadata above the RAID layer lets ZFS pinpoint the exact lying disk and heal it silently on the fly.",
     },
     {
       id: "resize", label: "4. Resize Filesystems",
       classic: [
         { k: "Filesystem (ext4)", v: "Fixed 500 GB partition full!", col: "var(--fail)" },
-        { k: "Volume Manager (LVM)", v: "Manual lvextend / risky shrink offline", col: "var(--parity)" },
+        { k: "Volume Manager (LVM)", v: "Manual lvextend / risky shrink", col: "var(--parity)" },
         { k: "Block RAID (md)", v: "Static block device underneath", col: "var(--muted)" },
       ],
       zfsTitle: "Shared pool + datasets",
-      zfsSteps: ["All datasets draw from one shared zpool", "Create / snapshot / set quotas in milliseconds", "Zero partition tables or offline resizes"],
+      zfsSteps: ["All datasets share one zpool", "Create / snapshot / quota in ms", "No partitions or offline resizes"],
       note: "Datasets eliminate static partition math: /home, /var/lib/postgres, and backups share one pool with instant per-dataset policies.",
     },
   ];
@@ -61,11 +61,11 @@ function collapseView(el) {
     btns.forEach((b, i) => b.classed("active", SCENARIOS[i].id === cur));
     svgWrap.html("");
 
-    const W = 680, H = 205;
+    const W = 720, H = 205;
     const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
 
     // Left panel: Classic 3-layer stack
-    const lw = 308, lx = 14;
+    const lw = 332, lx = 10;
     svg.append("text").attr("x", lx + lw / 2).attr("y", 16).attr("text-anchor", "middle")
       .style("font", "600 12px var(--sans)").attr("fill", "var(--ink)").text("Classic 3-Layer Stack (Blind Layers)");
 
@@ -88,7 +88,7 @@ function collapseView(el) {
       .style("font", "600 18px var(--mono)").attr("fill", "var(--muted)").text("→");
 
     // Right panel: Unified ZFS Pool
-    const rx = W - lw - 14;
+    const rx = W - lw - 10;
     svg.append("text").attr("x", rx + lw / 2).attr("y", 16).attr("text-anchor", "middle")
       .style("font", "600 12px var(--sans)").attr("fill", "var(--rec)").text("ZFS Unified Pool (One Allocator)");
 
