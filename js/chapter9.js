@@ -242,8 +242,8 @@ function conceptMapView(el) {
 
 // --- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z1 ---
 function raidzView(el) {
-  let writeKB = 16; // 4 | 16 | 128
-  const sizes = [4, 16, 128];
+  let writeKB = 16; // 4 | 16 | 128 | 129
+  const sizes = [4, 16, 128, 129];
 
   const root = d3.select(el);
   const bar = root.append("div").attr("class", "toolbar");
@@ -260,21 +260,34 @@ function raidzView(el) {
     const n = 5, STEP_MS = 200;
     const r5 = writeKB === 4
       ? { io: "4 I/Os (2R+2W)", hole: "WRITE HOLE", readBlks: 1, writeBlks: 1,
-          readDisks: [0, 4], writeDisks: [0, 4], labels: ["D0: 1×4K", "idle", "idle", "idle", "P: 1×4K"] }
+          readDisks: [0, 4], writeDisks: [0, 4], writePerDisk: { 0: 1, 4: 1 },
+          labels: ["D0: 1×4K", "idle", "idle", "idle", "P: 1×4K"] }
       : writeKB === 16
         ? { io: "4 I/Os (2R+2W)", hole: "WRITE HOLE", readBlks: 4, writeBlks: 4,
-            readDisks: [0, 4], writeDisks: [0, 4], labels: ["D0: 4×4K", "idle", "idle", "idle", "P: 4×4K"] }
-        : { io: "5 I/Os (2R+3W)", hole: "WRITE HOLE", readBlks: 16, writeBlks: 16,
-            readDisks: [2, 3], writeDisks: [0, 1, 4], labels: ["D0: 16×4K W", "D1: 16×4K W", "D2: 16×4K R", "D3: 16×4K R", "P: 16×4K W"] };
+            readDisks: [0, 4], writeDisks: [0, 4], writePerDisk: { 0: 4, 4: 4 },
+            labels: ["D0: 4×4K", "idle", "idle", "idle", "P: 4×4K"] }
+        : writeKB === 128
+          ? { io: "5 I/Os (2R+3W)", hole: "WRITE HOLE", readBlks: 16, writeBlks: 16,
+              readDisks: [2, 3], writeDisks: [0, 1, 4], writePerDisk: { 0: 16, 1: 16, 4: 16 },
+              labels: ["D0: 16×4K W", "D1: 16×4K W", "D2: 16×4K R", "D3: 16×4K R", "P: 16×4K W"] }
+          : { io: "6 I/Os (2R+4W)", hole: "WRITE HOLE", readBlks: 16, writeBlks: 16,
+              readDisks: [2, 3], writeDisks: [0, 1, 2, 4], writePerDisk: { 0: 16, 1: 16, 2: 1, 4: 16 },
+              labels: ["D0: 16×4K W", "D1: 16×4K W", "D2: 16R + 1W", "D3: 16×4K R", "P: 16×4K W"] };
 
     const rz = writeKB === 4
-      ? { io: "2 writes (0 reads)", hole: "NO WRITE HOLE", eff: "50% (1D + 1P!)", writeBlks: 1,
+      ? { io: "2 writes (0 reads)", hole: "NO WRITE HOLE", eff: "50% (1D+1P!)", writeBlks: 1,
           cols: ["var(--data)", "var(--parity)", null, null, null], labels: ["D: 1×4K", "P: 1×4K", "free", "free", "free"] }
       : writeKB === 16
-        ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (4D + 1P)", writeBlks: 1,
+        ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (4D+1P)", writeBlks: 1,
             cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 1×4K", "D1: 1×4K", "D2: 1×4K", "D3: 1×4K", "P: 1×4K"] }
-        : { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (32D + 8P)", writeBlks: 8,
-            cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 8×4K", "D1: 8×4K", "D2: 8×4K", "D3: 8×4K", "P: 8×4K"] };
+        : writeKB === 128
+          ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (32D+8P)", writeBlks: 8,
+              cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 8×4K", "D1: 8×4K", "D2: 8×4K", "D3: 8×4K", "P: 8×4K"] }
+          : { io: "2 records (0 reads)", hole: "NO WRITE HOLE", eff: "40% uncomp. (2×128K!)", writeBlks: 16,
+              // For 129 KB uncompressed: Rec 0 = 8 tiles/disk live; Rec 1 = tile 8 on disk 0 holds 1 KB live, remaining 31 data tiles are zero-pad (faded) + 8 parity tiles!
+              padFrom: [9, 8, 8, 8, 16],
+              cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"],
+              labels: ["D0: 9 live+7 pad", "D1: 8 live+8 pad", "D2: 8 live+8 pad", "D3: 8 live+8 pad", "P: 16×4K (2 rec)"] };
 
     const W = 680, cw = 114, gap = 14, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
     const COLS = 4, PAD_X = 7, TG = 3, TH = 12;
@@ -311,14 +324,15 @@ function raidzView(el) {
     };
 
     // Draw fixed-size 4 KB sector tiles (always 4 per row = 1/4 disk width), adding rows as needed
-    const drawTiles = (x, y, count, fillCol, startDelay, animateFlag) => {
+    const drawTiles = (x, y, count, fillCol, startDelay, animateFlag, padFrom = Infinity) => {
       const topY = y + 30;
       for (let k = 0; k < count; k++) {
         const r = Math.floor(k / COLS), c = k % COLS;
         const tx = x + PAD_X + c * (TW + TG), ty = topY + r * (TH + TG);
+        const isPad = k >= padFrom;
         const tile = svg.append("rect").attr("x", tx).attr("y", ty)
           .attr("width", animateFlag ? 0 : TW).attr("height", TH).attr("rx", 2)
-          .attr("fill", fillCol);
+          .attr("fill", fillCol).attr("opacity", isPad ? 0.25 : 1);
         if (animateFlag) {
           tile.transition().delay(startDelay + k * STEP_MS).duration(STEP_MS * 0.9).ease(d3.easeLinear)
             .attr("width", TW);
@@ -366,8 +380,9 @@ function raidzView(el) {
       }
       if (isWrite) {
         const wCol = d === 4 ? "var(--parity)" : "var(--data)";
-        if (animate) pulseArrows(cx, r5BusY + 2, r5DiskY - 2, "var(--ink)", r5ReadDur + 120, r5.writeBlks, STEP_MS);
-        drawTiles(x, r5DiskY, r5.writeBlks, wCol, r5ReadDur + 120, animate);
+        const wCnt = r5.writePerDisk[d] ?? r5.writeBlks;
+        if (animate) pulseArrows(cx, r5BusY + 2, r5DiskY - 2, "var(--ink)", r5ReadDur + 120, wCnt, STEP_MS);
+        drawTiles(x, r5DiskY, wCnt, wCol, r5ReadDur + 120, animate);
       }
     }
 
@@ -386,7 +401,7 @@ function raidzView(el) {
     svg.append("text").attr("x", x0).attr("y", y2Hdr).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
       .text("RAID-Z1 (variable-width CoW stripe — fresh free space)");
     const rzBadge = svg.append("text").attr("x", W - x0).attr("y", y2Hdr).attr("text-anchor", "end")
-      .style("font", "600 11px var(--mono)").attr("fill", writeKB === 4 ? "var(--parity)" : "var(--rec)")
+      .style("font", "600 11px var(--mono)").attr("fill", writeKB === 4 || writeKB === 129 ? "var(--parity)" : "var(--rec)")
       .text(`${rz.io} · ${rz.eff}`);
 
     svg.append("line").attr("x1", x0 + cw / 2).attr("x2", W - x0 - cw / 2).attr("y1", rzBusY).attr("y2", rzBusY)
@@ -409,7 +424,7 @@ function raidzView(el) {
 
       if (col) {
         if (animate) pulseArrows(cx, rzBusY + 2, rzDiskY - 2, "var(--ink)", 0, rz.writeBlks, STEP_MS);
-        drawTiles(x, rzDiskY, rz.writeBlks, col, 0, animate);
+        drawTiles(x, rzDiskY, rz.writeBlks, col, 0, animate, rz.padFrom ? rz.padFrom[d] : Infinity);
       }
     }
 
@@ -423,13 +438,16 @@ function raidzView(el) {
       .style("font", "600 10.8px var(--mono)").attr("fill", "var(--muted)")
       .text(`Each tile = one 4 KB sector (${STEP_MS} ms) · Green ↑ = read · Black ↓ = write  |  RAID 5: ${r5Tot}s vs RAID-Z1: ${rzTot}s`);
 
-    status.attr("class", "status " + (writeKB === 4 ? "warn" : "ok"))
-      .text(writeKB === 4 ? "4 KB trap: 0 reads, but 50% efficiency!" : `Full-width CoW stripe: ${rz.eff}`);
+    status.attr("class", "status " + (writeKB === 4 || writeKB === 129 ? "warn" : "ok"))
+      .text(writeKB === 4 ? "4 KB trap: 0 reads, but 50% efficiency!"
+        : writeKB === 129 ? "129 KB cliff: 2×128K records = 40% efficiency (uncompressed)!"
+        : `Full-width CoW stripe: ${rz.eff}`);
 
     const notes = {
-      4: "A 4 KB write (1 sector) on 5-disk RAID-Z1 avoids RAID 5's 4-I/O RMW and write hole (only 2 writes, finishes 2× sooner!), BUT pays 1 parity sector for 1 data sector = 50% efficiency — mirror-level space overhead! That is why tiny-block workloads (e.g. 4–8 KB DBs) belong on ZFS mirror vdevs.",
+      4: "A 4 KB record (1 sector) on 5-disk RAID-Z1 avoids RAID 5's 4-I/O RMW and write hole (only 2 writes, finishes 2× sooner!), BUT pays 1 parity sector for 1 data sector = 50% efficiency — mirror-level space overhead! That is why tiny-record workloads (e.g. 4–8 KB DBs) belong on ZFS mirror vdevs.",
       16: "At 16 KB (4 × 4 KB sectors), RAID-Z1 writes 1 × 4 KB sector to each of the 5 disks in parallel with 0 reads (0.2s vs 1.6s for RAID 5's 4-sector read + 4-sector write RMW!) and reaches full 80% space efficiency.",
       128: "At 128 KB (32 × 4 KB data sectors = 8 full-width stripes), RAID-Z1 writes 8 × 4 KB sectors sequentially to every disk in parallel (1.6s, zero reads, 80% efficiency) — while 64 KB-chunk RAID 5 must read 16 × 4 KB sectors from disks 2–3 before writing 16 × 4 KB sectors to disks 0, 1, and 4 (6.4s — 4× longer!).",
+      129: "Crossing recordsize (128 KB → 129 KB) triggers a sharp cliff in ZFS: once a file needs more than one record, EVERY record in that file is fixed at full recordsize (128 KB). Without compression, the extra 1 KB forces a second full 128 KB record padded with 127 KB of zeros (faded tiles above) — doubling raw space from 160 KB to 320 KB (only 129 / 320 = 40% efficiency!) and doubling write time to 3.2s. Enabling LZ4/ZSTD compression (on by default in modern OpenZFS) compresses those 127 KB of zeros back down to one 4 KB sector (1D + 1P = 8 KB tail, restoring ~77% efficiency), which is why compression should almost always stay enabled on ZFS.",
     };
     explain.text(notes[writeKB]);
   }
