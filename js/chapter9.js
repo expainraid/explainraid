@@ -256,50 +256,74 @@ function raidzView(el) {
     btns.forEach((b, i) => b.classed("active", sizes[i] === writeKB));
     svgWrap.html("");
 
-    // 5 disks, 4 KB physical sectors (ashift=12), constant per-disk transfer rate: 45 ms per KB
-    const n = 5, MS_PER_KB = 45;
+    // 5 disks, 4 KB physical sectors (ashift=12). Every 4 KB sector block takes STEP_MS to read or write.
+    const n = 5, STEP_MS = 200;
     const r5 = writeKB === 4
-      ? { io: "4 I/Os (RMW: 2R + 2W)", hole: "WRITE HOLE", readKB: 4, writePerDiskKB: 4,
-          readDisks: [0, 4], writeDisks: [0, 4], cells: ["D0 (4K/64K)", "D1 (idle)", "D2 (idle)", "D3 (idle)", "P (update)"] }
+      ? { io: "4 I/Os (RMW: 2R + 2W)", hole: "WRITE HOLE", readBlks: 1, writeBlks: 1,
+          readDisks: [0, 4], writeDisks: [0, 4], labels: ["D0: 1×4K", "idle", "idle", "idle", "P: 1×4K"] }
       : writeKB === 16
-        ? { io: "4 I/Os (RMW: 2R + 2W)", hole: "WRITE HOLE", readKB: 16, writePerDiskKB: 16,
-            readDisks: [0, 4], writeDisks: [0, 4], cells: ["D0 (16K/64K)", "D1 (idle)", "D2 (idle)", "D3 (idle)", "P (update)"] }
-        : { io: "5 I/Os (RCW: 2R + 3W)", hole: "WRITE HOLE", readKB: 64, writePerDiskKB: 64,
-            readDisks: [2, 3], writeDisks: [0, 1, 4], cells: ["D0 (64K W)", "D1 (64K W)", "D2 (64K R)", "D3 (64K R)", "P (64K W)"] };
+        ? { io: "4 I/Os (RMW: 2R + 2W)", hole: "WRITE HOLE", readBlks: 4, writeBlks: 4,
+            readDisks: [0, 4], writeDisks: [0, 4], labels: ["D0: 4×4K", "idle", "idle", "idle", "P: 4×4K"] }
+        : { io: "5 I/Os (RCW: 2R + 3W)", hole: "WRITE HOLE", readBlks: 16, writeBlks: 16,
+            readDisks: [2, 3], writeDisks: [0, 1, 4], labels: ["D0: 16×4K W", "D1: 16×4K W", "D2: 16×4K R", "D3: 16×4K R", "P: 16×4K W"] };
 
     const rz = writeKB === 4
-      ? { io: "2 writes (0 reads)", hole: "NO WRITE HOLE", eff: "50% (1D + 1P!)", writePerDiskKB: 4,
-          writeDisks: [0, 1], cols: ["var(--data)", "var(--parity)", null, null, null], cells: ["D (4K)", "P (4K)", "free", "free", "free"] }
+      ? { io: "2 writes (0 reads)", hole: "NO WRITE HOLE", eff: "50% (1D + 1P!)", writeBlks: 1,
+          cols: ["var(--data)", "var(--parity)", null, null, null], labels: ["D: 1×4K", "P: 1×4K", "free", "free", "free"] }
       : writeKB === 16
-        ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (4D + 1P)", writePerDiskKB: 4,
-            writeDisks: [0, 1, 2, 3, 4], cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], cells: ["D0 (4K)", "D1 (4K)", "D2 (4K)", "D3 (4K)", "P (4K)"] }
-        : { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (32D + 8P)", writePerDiskKB: 32,
-            writeDisks: [0, 1, 2, 3, 4], cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], cells: ["8×4K D", "8×4K D", "8×4K D", "8×4K D", "8×4K P"] };
+        ? { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (4D + 1P)", writeBlks: 1,
+            cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 1×4K", "D1: 1×4K", "D2: 1×4K", "D3: 1×4K", "P: 1×4K"] }
+        : { io: "5 writes (0 reads)", hole: "NO WRITE HOLE", eff: "80% (32D + 8P)", writeBlks: 8,
+            cols: ["var(--data)", "var(--data)", "var(--data)", "var(--data)", "var(--parity)"], labels: ["D0: 8×4K", "D1: 8×4K", "D2: 8×4K", "D3: 8×4K", "P: 8×4K"] };
 
-    const W = 680, H = 292;
+    const W = 680, H = 312;
     const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
-    const cw = 114, gap = 14, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
+    const cw = 114, bh = 64, gap = 14, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
 
-    const animArrow = (x, yFrom, yTo, col, delay, dur) => {
+    // Pulse one arrow per block (or grouped cleanly for 16-block bursts) so transfer activity stays alive for the whole duration
+    const pulseArrows = (x, yFrom, yTo, col, startDelay, count, stepMs) => {
       const link = svg.append("line").attr("x1", x).attr("x2", x).attr("y1", yFrom).attr("y2", yTo)
         .attr("stroke", col).attr("stroke-width", 2).attr("opacity", 0);
-      link.transition().delay(delay).duration(60).attr("opacity", 0.9)
-        .transition().delay(Math.max(40, dur - 80)).duration(120).attr("opacity", 0.18);
+      link.transition().delay(startDelay).duration(50).attr("opacity", 0.85)
+        .transition().delay(Math.max(40, count * stepMs - 60)).duration(120).attr("opacity", 0.16);
 
       const dir = yTo > yFrom ? 1 : -1;
-      const tri = svg.append("path")
-        .attr("d", dir > 0 ? "M-4.5,-5 L4.5,-5 L0,2 Z" : "M-4.5,5 L4.5,5 L0,-2 Z")
-        .attr("fill", col).attr("transform", `translate(${x},${yFrom})`).attr("opacity", 0);
-      tri.transition().delay(delay).duration(40).attr("opacity", 1)
-        .transition().duration(Math.max(120, dur)).ease(d3.easeLinear)
-        .attr("transform", `translate(${x},${yTo})`)
-        .transition().duration(80).attr("opacity", 0);
+      for (let k = 0; k < count; k++) {
+        const tri = svg.append("path")
+          .attr("d", dir > 0 ? "M-4,-4.5 L4,-4.5 L0,2 Z" : "M-4,4.5 L4,4.5 L0,-2 Z")
+          .attr("fill", col).attr("transform", `translate(${x},${yFrom})`).attr("opacity", 0);
+        tri.transition().delay(startDelay + k * stepMs).duration(20).attr("opacity", 1)
+          .transition().duration(Math.max(90, stepMs - 30)).ease(d3.easeLinear)
+          .attr("transform", `translate(${x},${yTo})`)
+          .transition().duration(20).attr("opacity", 0);
+      }
     };
 
-    // --- Panel 1: RAID 5 (2 phases: green Read old -> black Write new) ---
-    const r5BusY = 36, r5DiskY = 62, bh = 54;
-    const r5ReadDur = r5.readKB * MS_PER_KB;
-    const r5WriteDur = r5.writePerDiskKB * MS_PER_KB;
+    // Draw discrete 4 KB sector tiles inside a disk card (x, y, cw, bh)
+    const drawTiles = (x, y, count, fillCol, startDelay, animateFlag) => {
+      const cols = count === 1 ? 1 : count <= 4 ? 4 : count <= 8 ? 4 : 8;
+      const rows = Math.ceil(count / cols);
+      const padX = 7, topY = y + 29, innerW = cw - 2 * padX, innerH = bh - 35;
+      const tg = 2.5;
+      const tw = (innerW - (cols - 1) * tg) / cols;
+      const th = (innerH - (rows - 1) * tg) / rows;
+      for (let k = 0; k < count; k++) {
+        const r = Math.floor(k / cols), c = k % cols;
+        const tx = x + padX + c * (tw + tg), ty = topY + r * (th + tg);
+        const tile = svg.append("rect").attr("x", tx).attr("y", ty)
+          .attr("width", animateFlag ? 0 : tw).attr("height", th).attr("rx", 2)
+          .attr("fill", fillCol);
+        if (animateFlag) {
+          tile.transition().delay(startDelay + k * STEP_MS).duration(STEP_MS * 0.9).ease(d3.easeLinear)
+            .attr("width", tw);
+        }
+      }
+    };
+
+    // --- Panel 1: RAID 5 ---
+    const r5BusY = 36, r5DiskY = 62;
+    const r5ReadDur = r5.readBlks * STEP_MS;
+    const r5WriteDur = r5.writeBlks * STEP_MS;
 
     svg.append("text").attr("x", x0).attr("y", 17).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
       .text("RAID 5 (fixed 64 KB chunks — overwrite in place)");
@@ -307,7 +331,6 @@ function raidzView(el) {
       .style("font", "600 11px var(--mono)").attr("fill", "var(--fail)")
       .text(`${r5.io} · ${r5.hole}`);
 
-    // Host bus bar for RAID 5
     svg.append("line").attr("x1", x0 + cw / 2).attr("x2", W - x0 - cw / 2).attr("y1", r5BusY).attr("y2", r5BusY)
       .attr("stroke", "#d5d3ca").attr("stroke-width", 2);
 
@@ -316,58 +339,42 @@ function raidzView(el) {
       const isWrite = r5.writeDisks.includes(d);
       const isRead = r5.readDisks.includes(d);
       const isReadOnly = !isWrite && isRead;
-      const finalFill = isWrite ? (d === 4 ? "var(--parity)" : "var(--data)") : isReadOnly ? "var(--rec)" : "#f2f1ec";
+      const active = isWrite || isRead;
 
-      // Static connector tick
       svg.append("line").attr("x1", cx).attr("x2", cx).attr("y1", r5BusY).attr("y2", r5DiskY)
         .attr("stroke", "#e2e0d8").attr("stroke-width", 1.2);
-
-      // Base background box
       svg.append("rect").attr("x", x).attr("y", r5DiskY).attr("width", cw).attr("height", bh).attr("rx", 5)
-        .attr("fill", "#f2f1ec").attr("stroke", "#d8d6ce");
+        .attr("fill", active ? "#fff" : "#f2f1ec").attr("stroke", active ? "#c9c7be" : "#dedcd4");
+
+      svg.append("text").attr("x", cx).attr("y", r5DiskY + 13).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "var(--muted)").text(`disk ${d}`);
+      svg.append("text").attr("x", cx).attr("y", r5DiskY + 24).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)")
+        .attr("fill", isWrite ? (d === 4 ? "var(--parity)" : "var(--data)") : isReadOnly ? "var(--rec)" : "var(--muted)")
+        .text(r5.labels[d]);
 
       if (animate && isRead) {
-        // Phase 1: green read sweep (disk -> host)
-        animArrow(cx, r5DiskY - 2, r5BusY + 2, "var(--rec)", 0, r5ReadDur);
-        const rBar = svg.append("rect").attr("x", x).attr("y", r5DiskY).attr("width", 0).attr("height", bh).attr("rx", 5)
-          .attr("fill", "var(--rec)").attr("opacity", 0.88);
-        rBar.transition().duration(r5ReadDur).ease(d3.easeLinear).attr("width", cw);
+        pulseArrows(cx, r5DiskY - 2, r5BusY + 2, "var(--rec)", 0, r5.readBlks, STEP_MS);
+        drawTiles(x, r5DiskY, r5.readBlks, "var(--rec)", 0, true);
+      } else if (!animate && isReadOnly) {
+        drawTiles(x, r5DiskY, r5.readBlks, "var(--rec)", 0, false);
       }
-
-      if (isWrite || isReadOnly) {
-        const wBar = svg.append("rect").attr("x", x).attr("y", r5DiskY)
-          .attr("width", animate ? 0 : cw).attr("height", bh).attr("rx", 5).attr("fill", finalFill);
-        if (animate && isWrite) {
-          // Phase 2: black write arrow (host -> disk) after Phase 1 reads complete
-          animArrow(cx, r5BusY + 2, r5DiskY - 2, "var(--ink)", r5ReadDur + 80, r5WriteDur);
-          wBar.transition().delay(r5ReadDur + 80).duration(r5WriteDur).ease(d3.easeLinear).attr("width", cw);
-        } else if (animate && isReadOnly) {
-          wBar.attr("width", 0); // green rBar above already fills to cw
-        }
+      if (isWrite) {
+        const wCol = d === 4 ? "var(--parity)" : "var(--data)";
+        if (animate) pulseArrows(cx, r5BusY + 2, r5DiskY - 2, "var(--ink)", r5ReadDur + 120, r5.writeBlks, STEP_MS);
+        drawTiles(x, r5DiskY, r5.writeBlks, wCol, r5ReadDur + 120, animate);
       }
-
-      const txtCol = isWrite || isReadOnly ? "#fff" : "var(--muted)";
-      const subCol = isWrite || isReadOnly ? "rgba(255,255,255,0.88)" : "var(--muted)";
-      const txtDelay = animate ? (isRead ? 60 : r5ReadDur + 120) : 0;
-      svg.append("text").attr("x", cx).attr("y", r5DiskY + 19).attr("text-anchor", "middle")
-        .style("font", "600 10.5px var(--mono)").attr("fill", animate && (isWrite || isReadOnly) ? "var(--ink)" : subCol)
-        .text(`disk ${d}`)
-        .transition().delay(txtDelay).duration(80).attr("fill", subCol);
-      svg.append("text").attr("x", cx).attr("y", r5DiskY + 38).attr("text-anchor", "middle")
-        .style("font", "600 11.5px var(--mono)").attr("fill", animate && (isWrite || isReadOnly) ? "var(--ink)" : txtCol)
-        .text(r5.cells[d])
-        .transition().delay(txtDelay).duration(80).attr("fill", txtCol);
     }
 
     if (animate) {
-      r5Badge.text(`Phase 1: reading ${r5.readKB} KB/disk...`)
-        .transition().delay(r5ReadDur + 80).text(`Phase 2: writing ${r5.writePerDiskKB} KB/disk...`)
-        .transition().delay(r5WriteDur + 60).text(`${r5.io} · ${r5.hole}`);
+      r5Badge.text(`Phase 1: reading ${r5.readBlks}×4K/disk...`)
+        .transition().delay(r5ReadDur + 120).duration(1).text(`Phase 2: writing ${r5.writeBlks}×4K/disk...`)
+        .transition().delay(r5WriteDur).duration(1).text(`${r5.io} · ${r5.hole}`);
     }
 
-    // --- Panel 2: RAID-Z1 (1 phase: zero reads, immediate parallel CoW writes!) ---
-    const y2Hdr = 152, rzBusY = 171, rzDiskY = 197;
-    const rzWriteDur = rz.writePerDiskKB * MS_PER_KB;
+    // --- Panel 2: RAID-Z1 ---
+    const y2Hdr = 160, rzBusY = 179, rzDiskY = 205;
+    const rzWriteDur = rz.writeBlks * STEP_MS;
 
     svg.append("text").attr("x", x0).attr("y", y2Hdr).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
       .text("RAID-Z1 (variable-width CoW stripe — fresh free space)");
@@ -384,48 +391,40 @@ function raidzView(el) {
 
       svg.append("line").attr("x1", cx).attr("x2", cx).attr("y1", rzBusY).attr("y2", rzDiskY)
         .attr("stroke", "#e2e0d8").attr("stroke-width", 1.2);
-
       svg.append("rect").attr("x", x).attr("y", rzDiskY).attr("width", cw).attr("height", bh).attr("rx", 5)
-        .attr("fill", "#fafaf7").attr("stroke", "#d8d6ce").attr("stroke-dasharray", col ? null : "4 3");
+        .attr("fill", col ? "#fff" : "#fafaf7").attr("stroke", col ? "#c9c7be" : "#dedcd4")
+        .attr("stroke-dasharray", col ? null : "4 3");
+
+      svg.append("text").attr("x", cx).attr("y", rzDiskY + 13).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "var(--muted)").text(`disk ${d}`);
+      svg.append("text").attr("x", cx).attr("y", rzDiskY + 24).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", col || "var(--muted)").text(rz.labels[d]);
 
       if (col) {
-        const wBar = svg.append("rect").attr("x", x).attr("y", rzDiskY)
-          .attr("width", animate ? 0 : cw).attr("height", bh).attr("rx", 5).attr("fill", col);
-        if (animate) {
-          animArrow(cx, rzBusY + 2, rzDiskY - 2, "var(--ink)", 0, rzWriteDur);
-          wBar.transition().duration(rzWriteDur).ease(d3.easeLinear).attr("width", cw);
-        }
+        if (animate) pulseArrows(cx, rzBusY + 2, rzDiskY - 2, "var(--ink)", 0, rz.writeBlks, STEP_MS);
+        drawTiles(x, rzDiskY, rz.writeBlks, col, 0, animate);
       }
-
-      const txtCol = col ? "#fff" : "var(--muted)";
-      const subCol = col ? "rgba(255,255,255,0.88)" : "var(--muted)";
-      svg.append("text").attr("x", cx).attr("y", rzDiskY + 19).attr("text-anchor", "middle")
-        .style("font", "600 10.5px var(--mono)").attr("fill", animate && col ? "var(--ink)" : subCol)
-        .text(`disk ${d}`)
-        .transition().delay(animate ? 80 : 0).duration(80).attr("fill", subCol);
-      svg.append("text").attr("x", cx).attr("y", rzDiskY + 38).attr("text-anchor", "middle")
-        .style("font", "600 11.5px var(--mono)").attr("fill", animate && col ? "var(--ink)" : txtCol)
-        .text(rz.cells[d])
-        .transition().delay(animate ? 80 : 0).duration(80).attr("fill", txtCol);
     }
 
     if (animate) {
-      rzBadge.text(`Writing ${rz.writePerDiskKB} KB/disk (0 reads)...`)
-        .transition().delay(rzWriteDur + 60).text(`✓ Done · ${rz.io} · ${rz.eff}`);
+      rzBadge.text(`Writing ${rz.writeBlks}×4K/disk (0 reads)...`)
+        .transition().delay(rzWriteDur).duration(1).text(`✓ Done (${(rzWriteDur / 1000).toFixed(1)}s) · ${rz.eff}`);
     }
 
     // Bottom legend / timing summary
+    const r5Tot = ((r5ReadDur + r5WriteDur) / 1000).toFixed(1);
+    const rzTot = (rzWriteDur / 1000).toFixed(1);
     svg.append("text").attr("x", W / 2).attr("y", H - 10).attr("text-anchor", "middle")
-      .style("font", "600 11px var(--mono)").attr("fill", "var(--muted)")
-      .text(`Green ↑ = RMW/RCW read · Black ↓ = write   |   RAID 5: ${r5.readKB}K R + ${r5.writePerDiskKB}K W/disk   vs   RAID-Z1: ${rz.writePerDiskKB}K W/disk (0 R)`);
+      .style("font", "600 10.8px var(--mono)").attr("fill", "var(--muted)")
+      .text(`Each tile = one 4 KB sector (${STEP_MS} ms) · Green ↑ = read · Black ↓ = write  |  RAID 5: ${r5Tot}s vs RAID-Z1: ${rzTot}s`);
 
     status.attr("class", "status " + (writeKB === 4 ? "warn" : "ok"))
       .text(writeKB === 4 ? "4 KB trap: 0 reads, but 50% efficiency!" : `Full-width CoW stripe: ${rz.eff}`);
 
     const notes = {
-      4: "A 4 KB write on 5-disk RAID-Z1 avoids RAID 5's 4-I/O RMW and write hole (only 2 writes, finishes 2× sooner!), BUT pays 1 parity sector for 1 data sector = 50% efficiency — mirror-level space overhead! That is why tiny-block workloads (e.g. 4–8 KB DBs) belong on ZFS mirror vdevs.",
-      16: "At 16 KB (4 × 4 KB sectors), RAID-Z1 spreads 4 KB/disk across all 5 disks with 0 reads (finishing 8× faster per disk than RAID 5's 16 KB read + 16 KB write RMW!) and reaches full 80% space efficiency.",
-      128: "At 128 KB (default ZFS recordsize), RAID-Z1 streams 32 KB/disk across all 5 disks with zero reads and 80% efficiency — while 64 KB-chunk RAID 5 must read 64 KB from two untouched disks before writing 64 KB to three disks (4× longer transfer time!).",
+      4: "A 4 KB write (1 sector) on 5-disk RAID-Z1 avoids RAID 5's 4-I/O RMW and write hole (only 2 writes, finishes 2× sooner!), BUT pays 1 parity sector for 1 data sector = 50% efficiency — mirror-level space overhead! That is why tiny-block workloads (e.g. 4–8 KB DBs) belong on ZFS mirror vdevs.",
+      16: "At 16 KB (4 × 4 KB sectors), RAID-Z1 writes 1 × 4 KB sector to each of the 5 disks in parallel with 0 reads (0.2s vs 1.6s for RAID 5's 4-sector read + 4-sector write RMW!) and reaches full 80% space efficiency.",
+      128: "At 128 KB (32 × 4 KB data sectors = 8 full-width stripes), RAID-Z1 writes 8 × 4 KB sectors sequentially to every disk in parallel (1.6s, zero reads, 80% efficiency) — while 64 KB-chunk RAID 5 must read 16 × 4 KB sectors from disks 2–3 before writing 16 × 4 KB sectors to disks 0, 1, and 4 (6.4s — 4× longer!).",
     };
     explain.text(notes[writeKB]);
   }
