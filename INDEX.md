@@ -93,8 +93,8 @@ For each: layout, usable capacity, fault tolerance, read/write cost, typical use
   [V] Side-by-side interactive resolution (Classic 3-layer stack vs ZFS unified pool) under delete+rebuild, power cut, and silent bit flip
 - 9.2 ZFS concepts mapped to RAID (familiar vs new): vdevs (`mirror`, `raidz1/2/3`) and zpool striping vs datasets/ZVOLs, Copy-on-Write (CoW), Merkle-tree checksums, allocated-only resilvering, and the vdev immutability trap (no in-place RAID-Z1 → Z2 reshape or RAID-Z vdev removal)
   [V] Interactive concept mapper: click a classic RAID concept (`RAID 10`, `RAID 50`, `Partition`, `Rebuild`, `BBU`, `Reshape`) to highlight its ZFS counterpart on a live zpool diagram
-- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z: how self-contained full-stripe writes eliminate RMW and the write hole — and the catches (4 KB small-block 1D+1P = 50% efficiency trap, ~1-disk random IOPS per RAID-Z vdev)
-  [V] Interactive block-writer comparing 4 KB / 16 KB / 128 KB writes on 5-disk RAID 5 vs 5-disk RAID-Z1 (showing I/O count, parity layout, and actual space efficiency)
+- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z: how self-contained full-stripe writes of filesystem records (`recordsize`, default 128 KB) eliminate RMW and the write hole — and the catches (4 KB small-record 1D+1P = 50% efficiency trap, the 129 KB `recordsize` zero-padding cliff where `lsize` stays 128 KB while inline LZ4 compression shrinks `psize` to 4 KB, and ~1-disk random IOPS per RAID-Z vdev)
+  [V] Interactive animated writer comparing 4 KB / 16 KB / 128 KB / 129 KB writes with a ZFS compression (`OFF` / `ON (LZ4)`) toggle on 5-disk RAID 5 vs 5-disk RAID-Z1 (showing uniform 4 KB sector tiles, live `lsize → psize` readout, I/O count, elapsed time, and actual space efficiency)
 - 9.4 ZFS strengths, weaknesses & when classic RAID still wins: balanced trade-offs (integrity, snapshots, compression, fast resilver vs RAM appetite, ~80% headroom/fragmentation, rigid reshaping, single-vdev IOPS, out-of-tree Linux CDDL module)
   [V] Interactive constraint picker showing where ZFS wins vs where classic `mdadm` + ext4/XFS still fits better
 
