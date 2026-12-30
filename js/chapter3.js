@@ -127,41 +127,25 @@ function r10vs01View(el) {
     return alive;
   }
 
-  function nextSurvival(mode) {
-    const aliveDisks = d3.range(n).filter(d => !failed.has(d));
-    if (!aliveDisks.length) return { ok: 0, total: 0 };
-    const half = n / 2;
-    let ok = 0;
-    for (const cand of aliveDisks) {
-      const f = new Set(failed); f.add(cand);
-      if (mode === "r10") {
-        if (d3.range(half).every(g => !(f.has(2 * g) && f.has(2 * g + 1)))) ok++;
-      } else {
-        const fA = d3.range(0, half).some(d => f.has(d));
-        const fB = d3.range(half, n).some(d => f.has(d));
-        if (!(fA && fB)) ok++;
-      }
-    }
-    return { ok, total: aliveDisks.length };
-  }
-
   function draw() {
     const a10 = renderPanel(p10, "r10");
     const a01 = renderPanel(p01, "r01");
     reset.attr("disabled", failed.size ? null : true);
+    const list = [...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ");
     if (failed.size === 0) {
       explain.text(`Both arrays use ${n} disks (usable capacity: ${n / 2} disks). Click any disk to fail it in both layouts, or press "Try a killer pair".`);
     } else if (a10 && !a01) {
-      explain.text(`Same ${failed.size} failed disks (${[...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ")}): RAID 10 is still readable because every mirror pair has a survivor,\nwhile RAID 01 lost both stripes and failed.`);
+      explain.text(`Same ${failed.size} failed disks (${list}): RAID 10 is still readable because every mirror pair has a survivor,\nwhile RAID 01 lost both stripes and failed.`);
     } else if (!a10 && a01) {
-      explain.text(`Same ${failed.size} failed disks (${[...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ")}): RAID 10 lost both disks of a mirror pair and failed,\nwhile RAID 01 survived because all failures landed in one half.`);
+      explain.text(`Same ${failed.size} failed disks (${list}): RAID 10 lost both disks of a mirror pair and failed,\nwhile RAID 01 survived because all failures landed in one half.`);
     } else if (!a10 && !a01) {
-      explain.text(`Both arrays failed with disks ${[...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ")} down.`);
+      explain.text(`Both arrays failed with disks ${list} down.`);
     } else {
-      const s10 = nextSurvival("r10"), s01 = nextSurvival("r01");
-      const p10Pct = Math.round(100 * s10.ok / s10.total), p01Pct = Math.round(100 * s01.ok / s01.total);
-      explain.text(`After ${failed.size} failure(s), probability of surviving one more random disk failure:\n` +
-        `RAID 10: ${s10.ok}/${s10.total} (${p10Pct}%)   vs   RAID 01: ${s01.ok}/${s01.total} (${p01Pct}%).`);
+      const intactStripe = [...failed].every(d => d < n / 2) ? "RAID 0 #1" : "RAID 0 #0";
+      const r01Reason = failed.size === 1
+        ? `the other stripe (${intactStripe}) is completely intact`
+        : `all ${failed.size} failures landed in the same half, leaving ${intactStripe} intact`;
+      explain.text(`Both arrays are degraded but readable (${list} failed): in RAID 10 every mirror pair still has a survivor,\nand in RAID 01 ${r01Reason}.`);
     }
   }
   build();
