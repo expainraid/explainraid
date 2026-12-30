@@ -10,7 +10,14 @@ function r10vs01View(el) {
   const bar = root.append("div").attr("class", "toolbar");
   const reset = bar.append("button").text("Restore all disks").on("click", () => { failed.clear(); draw(); });
   bar.append("button").text("Try a killer pair").on("click", () => {
-    failed.clear(); failed.add(0); failed.add(n / 2); draw();
+    const prev = failed.size === 2 ? [...failed].sort((x, y) => x - y).join(",") : "";
+    let a, b;
+    do {
+      a = Math.floor(Math.random() * n);
+      do { b = Math.floor(Math.random() * n); } while (b === a);
+      if (a > b) [a, b] = [b, a];
+    } while (`${a},${b}` === prev);
+    failed.clear(); failed.add(a); failed.add(b); draw();
   });
   const nSel = bar.append("label").attr("class", "inline-ctl").text("Disks ")
     .append("select").on("change", function () { n = +this.value; failed.clear(); build(); });
@@ -145,9 +152,11 @@ function r10vs01View(el) {
     if (failed.size === 0) {
       explain.text(`Both arrays use ${n} disks (usable capacity: ${n / 2} disks). Click any disk to fail it in both layouts, or press "Try a killer pair".`);
     } else if (a10 && !a01) {
-      explain.text(`Same ${failed.size} failed disks (${[...failed].sort().map(d => "d" + d).join(", ")}): RAID 10 is still readable because every mirror pair has a survivor,\nwhile RAID 01 lost both stripes and failed.`);
+      explain.text(`Same ${failed.size} failed disks (${[...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ")}): RAID 10 is still readable because every mirror pair has a survivor,\nwhile RAID 01 lost both stripes and failed.`);
+    } else if (!a10 && a01) {
+      explain.text(`Same ${failed.size} failed disks (${[...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ")}): RAID 10 lost both disks of a mirror pair and failed,\nwhile RAID 01 survived because all failures landed in one half.`);
     } else if (!a10 && !a01) {
-      explain.text(`Both arrays failed with disks ${[...failed].sort().map(d => "d" + d).join(", ")} down.`);
+      explain.text(`Both arrays failed with disks ${[...failed].sort((x, y) => x - y).map(d => "d" + d).join(", ")} down.`);
     } else {
       const s10 = nextSurvival("r10"), s01 = nextSurvival("r01");
       const p10Pct = Math.round(100 * s10.ok / s10.total), p01Pct = Math.round(100 * s01.ok / s01.total);
