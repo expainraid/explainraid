@@ -27,7 +27,7 @@
   <h2><span class="tag">10.1</span> Pool topology &amp; vdev design rules</h2>
   <p>A <code>zpool</code> stripes data dynamically across all of its data <code>vdevs</code> — just like RAID 0 sits across sub-arrays in RAID 10, 50, or 60. That gives ZFS one ironclad rule:</p>
   <ul class="facts">
-    <li><b>Losing any single data vdev loses the entire zpool:</b> redundancy lives <i>inside</i> each vdev, never across vdevs. Adding one unmirrored disk to a 10-disk RAID-Z2 pool turns the entire pool into a single point of failure.</li>
+    <li><b>Losing any single data vdev loses the entire zpool:</b> redundancy lives <i>inside</i> each vdev, never across vdevs. That is the exact same failure rule as nested RAID in Chapter 3: a <code>6 × 2-way mirror</code> pool matches <a href="chapter3.html#r10-01"><b>RAID 10</b></a> (losing one mirror pair kills the pool) and <code>2 × 6-disk raidz2</code> matches <a href="chapter3.html#r50-60"><b>RAID 60</b></a> (losing 3 disks in the same vdev kills the pool). Adding even one unmirrored disk to a RAID-Z2 pool turns the entire pool into a single point of failure.</li>
     <li><b>Random IOPS scales with vdev count, not disk count:</b> a <code>6 × 2-way mirror</code> pool delivers ~6 disks' random write IOPS (and ~12× read IOPS), while one wide <code>12-disk raidz2</code> vdev delivers ~1 disk's random IOPS.</li>
     <li><b>Capacity vs resilver speed:</b> wide RAID-Z2/Z3 vdevs maximize usable terabytes (75–83%), whereas mirror vdevs trade capacity (50%) for faster resilvers, higher IOPS, and trivial 2-disk expansion.</li>
   </ul>
