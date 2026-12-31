@@ -128,6 +128,27 @@
       <li><b>Why mirrors fit 8 KB OLTP better:</b> a 2-way ZFS mirror stores the same 8 KB record in <code>2D&nbsp;+&nbsp;2M&nbsp;=&nbsp;4</code> sectors (<code>16&nbsp;KB</code> = <b>2.0×</b> raw/logical, 50% efficiency, zero skip sectors — or <code>1.0×</code> raw if <code>LZ4</code> shrinks a page to 4 KB), with much higher random IOPS. (Real CoW writes also update parent Merkle indirect blocks per TXG, which is why tiny 8 KB records add overhead on 1 MB+ sequential streams.)</li>
     </ul>
   </div>
+
+  <h3 class="sub">Mirror vdevs vs RAID-Z: when to choose each</h3>
+  <div class="cards" style="margin-top:10px">
+    <div class="card">
+      <h3>Choose mirror vdevs</h3>
+      <ul class="facts" style="font-size:14px;margin:6px 0 0">
+        <li><b>Small random I/O:</b> OLTP databases (8–16 KB pages), VM ZVOLs, and high-concurrency workloads — random IOPS scales with the number of mirror pairs (<code>n/2</code>× write, <code>n</code>× read) instead of ~1 disk per RAID-Z vdev.</li>
+        <li><b>Small records (<code>≤ 16 KB</code>):</b> avoids RAID-Z's small-record parity cliff and skip-sector padding — stays at a predictable 50% raw efficiency (<code>2.0×</code>) instead of dropping to 33% on 6-disk RAID-Z2.</li>
+        <li><b>Fast resilvers &amp; flexible growth:</b> resilvering copies straight from one surviving partner with zero parity reconstruction, and you can expand 2 disks at a time or evacuate a mirror vdev with <code>zpool remove</code>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Choose RAID-Z (Z2 / Z3)</h3>
+      <ul class="facts" style="font-size:14px;margin:6px 0 0">
+        <li><b>Capacity efficiency dominates:</b> backups, archives, logs, and media libraries with large records (<code>128 KB–1 MB</code>) fill wide stripes cleanly and yield <b>67–83% usable capacity</b> vs 50% for 2-way mirrors.</li>
+        <li><b>Sequential bandwidth over random IOPS:</b> large streaming reads and batched sequential writes scale across all data disks in the vdev.</li>
+        <li><b>Surviving any 2–3 disk failures:</b> <code>raidz2</code> tolerates <i>any</i> 2 failed disks in the group (<code>raidz3</code> any 3), whereas a pool of 2-way mirrors fails if both disks in the <i>same</i> pair die together.</li>
+      </ul>
+    </div>
+  </div>
+
   <div class="aside">
     <p><b>Scrubs &amp; the Deduplication (DDT) trap:</b> schedule monthly <b><code>zpool scrub</code></b> passes so ZFS reads every block, verifies its Merkle hash, and self-heals Latent Sector Errors before a disk fails. And almost never enable inline deduplication (<code>dedup=on</code>): ZFS's <b>Deduplication Table (DDT)</b> tracks hashes for every unique block and can consume gigabytes of RAM per terabyte of pool data — if the DDT spills out of RAM onto disk, pool write performance collapses. Rely on <code>LZ4</code>/<code>ZSTD</code> compression and CoW clones instead.</p>
   </div>
