@@ -396,7 +396,7 @@ function merkleView(el) {
     drawBox(
       m0.x, m0.y, m0.w, m0.h,
       "M0 [hash: A4]",
-      showSend ? "birth ≤ #100 → SKIP" : diverged ? "unchanged (shared)" : "hashes B0 + B1",
+      showSend ? "same hash → SKIPPED" : diverged ? "unchanged (shared)" : "hashes B0 + B1",
       showSend ? "#f5f4ef" : "#fff",
       showSend ? "#c9c7be" : "var(--data)",
       showSend ? "var(--muted)" : "var(--ink)",
@@ -417,7 +417,7 @@ function merkleView(el) {
       drawBox(
         m1New.x, m1New.y, m1New.w, m1New.h,
         deleted ? "M1' [hash: 3A]" : "M1' [hash: F1]",
-        deleted ? "unlinked B2 · keeps B3" : showSend ? "SEND DELTA (txg > 100)" : "new CoW · B2' + B3",
+        deleted ? "unlinked B2 · keeps B3" : showSend ? "SEND DELTA (new hash)" : "new CoW · B2' + B3",
         showSend ? "rgba(142,91,181,0.10)" : "rgba(47,158,68,0.08)",
         showSend ? "var(--q)" : "var(--rec)",
         showSend ? "var(--q)" : "var(--rec)",
@@ -447,7 +447,7 @@ function merkleView(el) {
       drawBox(
         bx(3), by, bw, bh,
         "B2' [0x9E]",
-        showSend ? "SHIPPED (1 blk)" : "new CoW block",
+        showSend ? "SHIPPED (1 blk!)" : "new CoW block",
         showSend ? "var(--q)" : "var(--rec)",
         showSend ? "var(--q)" : "var(--rec)",
         "#fff", false, showSend
@@ -456,7 +456,7 @@ function merkleView(el) {
       drawBox(
         bx(3), by, bw, bh,
         "B2 unlinked",
-        oldPinned ? "0 bytes freed" : "space freed",
+        oldPinned ? "0 bytes freed!" : "space freed",
         "#fafaf7",
         oldPinned ? "var(--fail)" : "var(--rec)",
         oldPinned ? "var(--fail)" : "var(--rec)",
@@ -487,15 +487,15 @@ function merkleView(el) {
       status.attr("class", "status ok").text(deleted ? "zfs send -i: ships unlink metadata only (0 data blks)" : "zfs send -i: skips M0, ships ONLY B2' (1 block)");
       explain.text(
         deleted
-          ? "Incremental replication (zfs send -i @snap1 live): ZFS walks the live tree comparing each block pointer's birth TXG against @snap1 (TXG #100). M0 has birth ≤ #100, so that entire subtree is pruned instantly without scanning files — only the B2 unlink delta is sent."
-          : "Incremental replication (zfs send -i @snap1 live): ZFS walks the live tree checking each block pointer's birth TXG against @snap1 (TXG #100). M0 has birth ≤ #100, so B0 and B1 are skipped completely — and inside M1', B3 also has birth ≤ #100. Only the single changed block B2' (plus metadata) crosses the wire."
+          ? "Incremental replication (zfs send -i @snap1 live): ZFS compares the root Merkle trees of TXG #100 and the live TXG. M0's hash (A4) is identical, so that entire subtree is pruned instantly without scanning files — only the B2 unlink delta is sent."
+          : "Incremental replication (zfs send -i @snap1 live): ZFS walks from the two uberblocks. Because M0's hash (A4) matches on both sides, ZFS skips B0 and B1 completely — and inside M1', B3's hash matches too. Only the single changed block B2' (plus metadata) crosses the wire."
       );
     } else if (deleted) {
       status.attr("class", "status " + (oldPinned ? "warn" : "ok"))
         .text(oldPinned ? "Deleted in live — 0 bytes freed (@snap1 pins B2)" : "Deleted in live — B2 freed immediately");
       explain.text(
         oldPinned
-          ? "Classic ZFS surprise: B2 was unlinked from the live dataset, yet total data blocks on disk did NOT drop (still 4 blocks). Because @snap1 still references TXG #100 → M1 → B2, that space cannot be reclaimed until @snap1 is destroyed (try clicking 'Destroy @snap1')."
+          ? "Classic ZFS surprise: B2 was unlinked from the live dataset, yet total data blocks on disk did NOT drop (still 4 blocks)! Because @snap1 still references TXG #100 → M1 → B2, that space cannot be reclaimed until @snap1 is destroyed (try clicking 'Destroy @snap1')."
           : "With no snapshot pinning TXG #100, unlinking B2 drops its reference count to zero so ZFS immediately returns B2's space to the free pool (3 blocks on disk)."
       );
     } else if (modified) {
