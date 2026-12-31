@@ -118,7 +118,7 @@
     <li><b>Inline compression (<code>LZ4</code> / <code>ZSTD</code>):</b> Lempel–Ziv 4 (<code>LZ4</code>) is so fast that compressing records before disk write typically <i>increases</i> effective throughput while eliminating <code>recordsize</code> tail padding; Zstandard (<code>ZSTD</code>) trades extra CPU for tighter ratios on archives.</li>
     <li><b>Keep ~20% free headroom:</b> above <b>~80% pool fullness</b>, ZFS's CoW allocator struggles to find contiguous free extents, causing fragmentation and sharp write-latency spikes.</li>
   </ul>
-  <p class="viz-caption"><b>Choose a workload preset</b> and adjust <code>recordsize</code>, <code>ashift</code>, compression, and pool fill to inspect live write amplification, 6-disk RAID-Z2 efficiency, and configuration traps.</p>
+  <p class="viz-caption"><b>Choose a workload preset</b> and adjust <code>recordsize</code>, <code>ashift</code>, compression, and pool fill — or click <b>Apply recommended</b> — to compare write amplification, space efficiency, and throughput on <b>6-disk RAID-Z2</b> vs <b>3×2-way ZFS mirrors</b>.</p>
   <div class="viz" id="tune-viz"></div>
   <div class="aside">
     <p><b>Why <code>recordsize=8&nbsp;KB</code> still shows <code>3.0×</code> write amplification above (PostgreSQL on 6-disk RAID-Z2):</b> matching <code>recordsize</code> to PostgreSQL's 8 KB page drops <i>record-level</i> CoW amplification from <b>16×</b> (at 128 KB) down to <b>1.0×</b> — no untouched neighbor pages are read or rewritten. The remaining <code>3.0×</code> comes from RAID-Z2 physical allocation on 4 KB sectors (<code>ashift=12</code>):</p>

@@ -828,10 +828,30 @@ function pipeView(el) {
 // --- 10.4 Workload Tuning & Operational Pitfalls Simulator ---
 function tuneView(el) {
   const WORKLOADS = [
-    { id: "pg", label: "PostgreSQL (8 KB OLTP)", ioKB: 8, random: true, lz4: 1.5, zstd: 1.85, bestRec: 8, bestComp: "lz4", desc: "Random 8 KB database pages" },
-    { id: "mysql", label: "MySQL InnoDB (16 KB)", ioKB: 16, random: true, lz4: 1.6, zstd: 2.0, bestRec: 16, bestComp: "lz4", desc: "Random 16 KB InnoDB pages" },
-    { id: "vm", label: "VM ZVOL (64 KB)", ioKB: 64, random: true, lz4: 1.7, zstd: 2.15, bestRec: 64, bestComp: "lz4", desc: "Random 64 KB guest blocks (volblocksize)" },
-    { id: "backup", label: "Backups / Logs (1 MB+)", ioKB: 1024, random: false, lz4: 1.9, zstd: 2.6, bestRec: 1024, bestComp: "zstd", desc: "Large sequential multi-MB streams" },
+    {
+      id: "pg", label: "PostgreSQL (8 KB OLTP)", ioKB: 8, random: true, lz4: 1.5, zstd: 1.85,
+      bestRec: 8, bestComp: "lz4", bestTopo: "mirror",
+      desc: "Random 8 KB database pages",
+      whyBest: "3 mirror vdevs deliver 3× random write IOPS, lower write amp, and avoid RAID-Z2's 33% skip-sector cliff on 8 KB records.",
+    },
+    {
+      id: "mysql", label: "MySQL InnoDB (16 KB)", ioKB: 16, random: true, lz4: 1.6, zstd: 2.0,
+      bestRec: 16, bestComp: "lz4", bestTopo: "mirror",
+      desc: "Random 16 KB InnoDB pages",
+      whyBest: "3 mirror vdevs deliver 3× random IOPS at identical 67% effective space efficiency, with much faster resilvers.",
+    },
+    {
+      id: "vm", label: "VM ZVOL (64 KB)", ioKB: 64, random: true, lz4: 1.7, zstd: 2.15,
+      bestRec: 64, bestComp: "lz4", bestTopo: "mirror",
+      desc: "Random 64 KB guest blocks (volblocksize)",
+      whyBest: "3 mirror vdevs deliver ~2.7× higher random VM throughput and faster resilvers (trading ~9% less space efficiency vs RAID-Z2).",
+    },
+    {
+      id: "backup", label: "Backups / Logs (1 MB+)", ioKB: 1024, random: false, lz4: 1.9, zstd: 2.6,
+      bestRec: 1024, bestComp: "zstd", bestTopo: "raidz2",
+      desc: "Large sequential multi-MB streams",
+      whyBest: "large records fill all 4 data disks cleanly — 6-disk RAID-Z2 wins on sequential throughput, space efficiency (67% vs 50% raw), and write amp.",
+    },
   ];
 
   let wlId = "pg";
@@ -839,6 +859,7 @@ function tuneView(el) {
   let ashift = 12;
   let comp = "lz4";
   let fillPct = 55;
+  let recApplied = false;
 
   const root = d3.select(el);
   const bar = root.append("div").attr("class", "toolbar");
@@ -846,6 +867,7 @@ function tuneView(el) {
     bar.append("button").text(w.label).on("click", () => {
       wlId = w.id;
       recKB = 128; ashift = 12; comp = "lz4"; fillPct = 55;
+      recApplied = false;
       syncInputs();
       render();
     })
@@ -856,7 +878,7 @@ function tuneView(el) {
   const makeSel = (lbl, opts, onChange) => {
     const wrap = ctl.append("span").attr("class", "tree-lvl");
     wrap.append("span").attr("class", "lvl-tag").text(lbl);
-    const sel = wrap.append("select").on("change", function () { onChange(this.value); render(); });
+    const sel = wrap.append("select").on("change", function () { recApplied = false; onChange(this.value); render(); });
     opts.forEach(([val, txt]) => sel.append("option").attr("value", val).text(txt));
     return sel;
   };
@@ -873,13 +895,14 @@ function tuneView(el) {
   const fillWrap = ctl.append("span").attr("class", "tree-lvl");
   fillWrap.append("span").attr("class", "lvl-tag").text("fill");
   const fillIn = fillWrap.append("input").attr("type", "range").attr("min", 30).attr("max", 95).attr("step", 5)
-    .style("width", "74px").on("input", function () { fillPct = +this.value; render(); });
+    .style("width", "74px").on("input", function () { recApplied = false; fillPct = +this.value; render(); });
   const fillOut = fillWrap.append("span").style("font-weight", "600").style("min-width", "32px");
 
-  ctl.append("button").attr("class", "mini-btn").style("margin-left", "auto").text("Apply recommended")
+  const applyBtn = ctl.append("button").attr("class", "mini-btn").style("margin-left", "auto").text("Apply recommended")
     .on("click", () => {
       const w = WORKLOADS.find(x => x.id === wlId);
       recKB = w.bestRec; ashift = 12; comp = w.bestComp; fillPct = 55;
+      recApplied = true;
       syncInputs();
       render();
     });
@@ -898,116 +921,229 @@ function tuneView(el) {
   function render() {
     const w = WORKLOADS.find(x => x.id === wlId);
     wBtns.forEach((b, i) => b.classed("active", WORKLOADS[i].id === wlId));
+    const isTuned = recKB === w.bestRec && ashift === 12 && comp === w.bestComp && fillPct <= 80;
+    applyBtn.classed("active", recApplied && isTuned);
     fillOut.text(`${fillPct}%`);
     svgWrap.html("");
 
-    // Exact 6-disk raidz2 (4D + 2P, p+1 = 3 allocation multiple) on 4 KB physical drives
-    const evalConfig = (rKB, ash, cmp, fill) => {
+    // Compare 6 physical 4 KB drives as (A) 1x 6-disk RAID-Z2 (4D+2P) vs (B) 3x 2-way Mirror
+    const evalBoth = (rKB, ash, cmp, fill) => {
       const sKB = Math.pow(2, ash) / 1024;
       const cRaw = cmp === "off" ? 1 : (cmp === "lz4" ? w.lz4 : w.zstd);
       const cEff = cmp === "off" ? 1 : Math.max(1.05, 1 + (cRaw - 1) * (rKB >= 64 ? 1 : rKB >= 16 ? 0.85 : 0.7));
       const pKB = Math.max(sKB, Math.ceil((rKB / cEff) / sKB) * sKB);
       const dS = pKB / sKB;
-      const pS = Math.ceil(dS / 4) * 2;
-      const aS = Math.ceil((dS + pS) / 3) * 3;
-      const allocKB = aS * sKB;
       const rAmp = w.random ? Math.max(1, rKB / w.ioKB) : (rKB < 128 ? 1.25 : 1);
       const ashPen = ash === 9 ? 2.5 : 1;
       const fragPen = fill <= 80 ? 1 : 1 + ((fill - 80) / 15) * 1.2;
-      const wAmp = rAmp * (allocKB / rKB) * ashPen * fragPen;
       const cpuF = cmp === "zstd" ? 0.88 : cmp === "lz4" ? 0.99 : 1.0;
       const seqPen = !w.random && rKB < 128 ? (rKB === 8 ? 0.45 : rKB === 16 ? 0.6 : 0.82) : 1.0;
-      const rawSpeed = (1 / wAmp) * cpuF * seqPen;
-      return { sectorKB: sKB, dSec: dS, pSec: pS, aSec: aS, rawAllocKB: allocKB, spaceEffPct: (rKB / allocKB) * 100, fragPenalty: fragPen, writeAmp: wAmp, rawSpeed };
+
+      // 6-disk RAID-Z2 (4D + 2P, allocation multiple nparity+1 = 3)
+      const z2P = Math.ceil(dS / 4) * 2;
+      const z2A = Math.ceil((dS + z2P) / 3) * 3;
+      const z2AllocKB = z2A * sKB;
+      const z2Amp = rAmp * (z2AllocKB / rKB) * ashPen * fragPen;
+      const z2Vdev = w.random ? 1.0 : 4.0;
+      const z2RawSpd = (z2Vdev / z2Amp) * cpuF * seqPen;
+
+      // 3x 2-way Mirror (same 6 disks, 0 skip sectors, 3 vdevs)
+      const mirM = dS;
+      const mirA = dS * 2;
+      const mirAllocKB = mirA * sKB;
+      const mirAmp = rAmp * (mirAllocKB / rKB) * ashPen * fragPen;
+      const mirVdev = 3.0; // 3 mirror pairs for both random write IOPS and sequential writes
+      const mirRawSpd = (mirVdev / mirAmp) * cpuF * seqPen;
+
+      return {
+        sectorKB: sKB, fragPenalty: fragPen,
+        raidz2: { dSec: dS, pSec: z2P, aSec: z2A, allocKB: z2AllocKB, effPct: (rKB / z2AllocKB) * 100, writeAmp: z2Amp, rawSpeed: z2RawSpd },
+        mirror: { dSec: dS, mSec: mirM, aSec: mirA, allocKB: mirAllocKB, effPct: (rKB / mirAllocKB) * 100, writeAmp: mirAmp, rawSpeed: mirRawSpd },
+      };
     };
 
-    const cur = evalConfig(recKB, ashift, comp, fillPct);
-    const opt = evalConfig(w.bestRec, 12, w.bestComp, 55);
-    const { sectorKB, dSec, pSec, aSec, spaceEffPct, fragPenalty, writeAmp } = cur;
-    const relThroughput = Math.min(140, Math.max(4, Math.round((cur.rawSpeed / opt.rawSpeed) * 100)));
+    const cur = evalBoth(recKB, ashift, comp, fillPct);
+    const opt = evalBoth(w.bestRec, 12, w.bestComp, 55);
+    const optBestSpd = opt[w.bestTopo].rawSpeed;
+    const z2Spd = Math.min(120, Math.max(3, Math.round((cur.raidz2.rawSpeed / optBestSpd) * 100)));
+    const mirSpd = Math.min(120, Math.max(3, Math.round((cur.mirror.rawSpeed / optBestSpd) * 100)));
+
+    const prefName = w.bestTopo === "mirror" ? "3×2-way Mirror" : "6-disk RAID-Z2";
+    const prefStats = cur[w.bestTopo];
+    const altTopo = w.bestTopo === "mirror" ? "raidz2" : "mirror";
+    const altName = altTopo === "mirror" ? "3×2-way Mirror" : "6-disk RAID-Z2";
+    const altStats = cur[altTopo];
+    const prefSpd = w.bestTopo === "mirror" ? mirSpd : z2Spd;
+    const altSpd = altTopo === "mirror" ? mirSpd : z2Spd;
 
     // Diagnostics / pitfall detector
     const issues = [];
     if (ashift === 9) {
-      issues.push({ sev: "bad", msg: "TRAP: ashift=9 (512 B) on 4 KB physical drives causes permanent drive-firmware RMW (~2.5× slower). Cannot be fixed without destroying the vdev." });
+      issues.push({ sev: "bad", msg: "TRAP: ashift=9 (512 B) on 4 KB physical drives causes permanent drive-firmware RMW (~2.5× slower on BOTH geometries). Cannot be fixed without destroying the vdev." });
     }
     if (w.random && recKB > w.ioKB) {
-      issues.push({ sev: "bad", msg: `TRAP: recordsize (${recKB} KB) > ${w.ioKB} KB ${w.label.split(" ")[0]} page → updating 1 page rewrites all ${recKB} KB (${recKB / w.ioKB}× CoW record amp).` });
+      issues.push({ sev: "bad", msg: `TRAP: recordsize (${recKB} KB) > ${w.ioKB} KB ${w.label.split(" ")[0]} page → updating 1 page rewrites all ${recKB} KB (${recKB / w.ioKB}× CoW record amp on BOTH geometries).` });
     }
     if (!w.random && recKB < 128) {
       issues.push({ sev: "warn", msg: `WARN: small recordsize (${recKB} KB) on 1 MB+ sequential streams increases metadata overhead and weakens compression — use 1 MB.` });
     }
     if (fillPct > 80) {
-      issues.push({ sev: "bad", msg: `TRAP: Pool fill at ${fillPct}% (> 80%) forces CoW allocator into fragmented free gaps (${fragPenalty.toFixed(1)}× write slowdown).` });
+      issues.push({ sev: "bad", msg: `TRAP: Pool fill at ${fillPct}% (> 80%) forces the CoW allocator into fragmented free gaps (${cur.fragPenalty.toFixed(1)}× write slowdown).` });
     }
-    if (spaceEffPct < 55) {
-      issues.push({ sev: "warn", msg: `WARN: ${recKB} KB records with ashift=${ashift} (${sectorKB} KB sectors) drop 6-disk raidz2 space efficiency to ${spaceEffPct.toFixed(0)}% (mirror vdevs fit tiny random I/O better).` });
+    if (cur.raidz2.effPct < 55) {
+      issues.push({ sev: "warn", msg: `WARN: At ${recKB} KB (ashift=${ashift}), 6-disk RAID-Z2 efficiency drops to ${cur.raidz2.effPct.toFixed(0)}% (${cur.raidz2.writeAmp.toFixed(1)}× amp) due to parity + skip-sector padding — 3×2-way Mirror stays at ${cur.mirror.effPct.toFixed(0)}% (${cur.mirror.writeAmp.toFixed(1)}× amp).` });
     }
     if (comp === "off") {
-      issues.push({ sev: "warn", msg: "TIP: Enabling lz4 compression typically shrinks disk writes AND speeds up I/O with negligible CPU overhead." });
-    }
-    if (issues.length === 0) {
-      issues.push({ sev: "ok", msg: `WELL TUNED: ${recKB === 1024 ? "1 MB" : recKB + " KB"} recordsize matches ${w.desc}, ashift=${ashift} aligns with 4K drives, and ${comp.toUpperCase()} cuts physical I/O.` });
+      issues.push({ sev: "warn", msg: "TIP: Enabling lz4/zstd compression shrinks physical writes AND raises effective efficiency on both RAID-Z2 and mirrors." });
     }
 
-    const worstSev = issues.some(i => i.sev === "bad") ? "bad" : issues.some(i => i.sev === "warn") ? "warn" : "ok";
+    const hasBad = issues.some(i => i.sev === "bad");
+    const hasWarn = issues.some(i => i.sev === "warn");
+    const showStrongRec = recApplied || (isTuned && !hasBad);
 
-    const W = 700, LEFT = 196, BAR_W = 296, H = 152;
+    const W = 700, LEFT = 226, BAR_W = 282, H = 254;
     const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
 
-    const rows = [
+    // Top preference / legend banner
+    const banY = 6, banH = 32;
+    svg.append("rect").attr("x", 12).attr("y", banY).attr("width", W - 24).attr("height", banH).attr("rx", 5)
+      .attr("fill", showStrongRec ? "#edf7ef" : "#fafaf7")
+      .attr("stroke", showStrongRec ? "var(--rec)" : "#dcdad3")
+      .attr("stroke-width", showStrongRec ? 1.5 : 1);
+
+    if (showStrongRec) {
+      const banTxt = `★ PREFERRED: ${prefName}  —  ${prefSpd}% speed, ${prefStats.writeAmp.toFixed(1)}× amp, ${prefStats.effPct.toFixed(0)}% eff (vs ${altName}: ${altSpd}%, ${altStats.effPct.toFixed(0)}%)`;
+      svg.append("text").attr("x", W / 2).attr("y", banY + 20).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", "var(--rec)").text(banTxt);
+    } else {
+      svg.append("rect").attr("x", 24).attr("y", banY + 10).attr("width", 11).attr("height", 11).attr("rx", 2).attr("fill", "var(--data)");
+      svg.append("text").attr("x", 40).attr("y", banY + 19.5).style("font", "600 10.5px var(--mono)").attr("fill", "var(--ink)").text("6-disk RAID-Z2 (4D+2P)");
+      svg.append("rect").attr("x", 206).attr("y", banY + 10).attr("width", 11).attr("height", 11).attr("rx", 2).attr("fill", "var(--mirror)");
+      svg.append("text").attr("x", 222).attr("y", banY + 19.5).style("font", "600 10.5px var(--mono)").attr("fill", "var(--ink)").text("3×2-way Mirror");
+      svg.append("text").attr("x", W - 24).attr("y", banY + 19.5).attr("text-anchor", "end")
+        .style("font", "600 10.5px var(--mono)").attr("fill", "var(--rec)").text(`★ Preferred: ${prefName}`);
+    }
+
+    const groups = [
       {
-        lbl: "CoW Write Amplification",
-        val: writeAmp,
+        title: "CoW Write Amp",
+        sub: "(lower is better)",
         max: 24,
-        txt: `${writeAmp.toFixed(1)}× raw/logical`,
-        col: writeAmp > 4 ? "var(--fail)" : writeAmp > 2.2 ? "var(--parity)" : "var(--rec)",
+        bars: [
+          {
+            topo: "raidz2", lbl: "RAID-Z2", val: cur.raidz2.writeAmp,
+            txt: `${cur.raidz2.writeAmp.toFixed(1)}× raw/logical`,
+            col: cur.raidz2.writeAmp > 4 ? "var(--fail)" : (w.bestTopo === "raidz2" && showStrongRec ? "var(--rec)" : "var(--data)"),
+          },
+          {
+            topo: "mirror", lbl: "3×Mirror", val: cur.mirror.writeAmp,
+            txt: `${cur.mirror.writeAmp.toFixed(1)}× raw/logical`,
+            col: cur.mirror.writeAmp > 4 ? "var(--fail)" : (w.bestTopo === "mirror" && showStrongRec ? "var(--rec)" : "var(--mirror)"),
+          },
+        ],
       },
       {
-        lbl: "6-Disk RAID-Z2 Efficiency",
-        val: Math.min(140, spaceEffPct),
-        max: 140,
-        txt: `${spaceEffPct.toFixed(0)}% (${dSec}D+${pSec}P → ${aSec}s)`,
-        col: spaceEffPct < 55 ? "var(--parity)" : spaceEffPct >= 66 ? "var(--rec)" : "var(--data)",
-        refVal: 66.7,
-        refLbl: "67% raw Z2",
+        title: "Space Efficiency",
+        sub: "(6 disks, usable/raw)",
+        max: 180,
+        refs: [{ val: 50, lbl: "50%" }, { val: 66.7, lbl: "67%" }],
+        bars: [
+          {
+            topo: "raidz2", lbl: "RAID-Z2", val: Math.min(180, cur.raidz2.effPct),
+            txt: `${cur.raidz2.effPct.toFixed(0)}% (${cur.raidz2.dSec}D+${cur.raidz2.pSec}P→${cur.raidz2.aSec}s)`,
+            col: cur.raidz2.effPct < 55 ? "var(--parity)" : (w.bestTopo === "raidz2" && showStrongRec ? "var(--rec)" : "var(--data)"),
+          },
+          {
+            topo: "mirror", lbl: "3×Mirror", val: Math.min(180, cur.mirror.effPct),
+            txt: `${cur.mirror.effPct.toFixed(0)}% (${cur.mirror.dSec}D+${cur.mirror.mSec}M→${cur.mirror.aSec}s)`,
+            col: w.bestTopo === "mirror" && showStrongRec ? "var(--rec)" : "var(--mirror)",
+          },
+        ],
       },
       {
-        lbl: "Relative Throughput",
-        val: Math.min(140, relThroughput),
-        max: 140,
-        txt: `${relThroughput}% of tuned baseline`,
-        col: relThroughput < 45 ? "var(--fail)" : relThroughput < 80 ? "var(--parity)" : "var(--rec)",
-        refVal: 100,
-        refLbl: "100%",
+        title: "Rel. Throughput",
+        sub: "(100% = tuned best)",
+        max: 120,
+        refs: [{ val: 100, lbl: "100%" }],
+        bars: [
+          {
+            topo: "raidz2", lbl: "RAID-Z2", val: z2Spd,
+            txt: `${z2Spd}%${w.bestTopo === "raidz2" && showStrongRec ? " ★ best" : ""}`,
+            col: z2Spd < 20 ? "var(--fail)" : (w.bestTopo === "raidz2" && showStrongRec ? "var(--rec)" : "var(--data)"),
+          },
+          {
+            topo: "mirror", lbl: "3×Mirror", val: mirSpd,
+            txt: `${mirSpd}%${w.bestTopo === "mirror" && showStrongRec ? " ★ best" : ""}`,
+            col: mirSpd < 20 ? "var(--fail)" : (w.bestTopo === "mirror" && showStrongRec ? "var(--rec)" : "var(--mirror)"),
+          },
+        ],
       },
     ];
 
-    rows.forEach((r, i) => {
-      const y = 20 + i * 42;
-      svg.append("text").attr("class", "disk-label").attr("x", LEFT - 10).attr("y", y + 16).attr("text-anchor", "end").text(r.lbl);
-      svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", BAR_W).attr("height", 22).attr("rx", 3)
-        .attr("fill", "#f0efe9");
-      const wPx = Math.max(4, Math.min(BAR_W, (r.val / r.max) * BAR_W));
-      svg.append("rect").attr("x", LEFT).attr("y", y).attr("width", wPx).attr("height", 22).attr("rx", 3)
-        .attr("fill", r.col);
-      if (r.refVal) {
-        const rx = LEFT + (r.refVal / r.max) * BAR_W;
-        svg.append("line").attr("x1", rx).attr("x2", rx).attr("y1", y - 3).attr("y2", y + 25)
-          .attr("stroke", "#6b6d70").attr("stroke-dasharray", "3 2").attr("stroke-width", 1.2);
-        svg.append("text").attr("x", rx).attr("y", y - 5).attr("text-anchor", "middle")
-          .style("font", "9px var(--mono)").attr("fill", "var(--muted)").text(r.refLbl);
+    groups.forEach((g, gi) => {
+      const gy = 56 + gi * 68;
+      if (gi > 0) {
+        svg.append("line").attr("x1", 12).attr("x2", W - 12).attr("y1", gy - 11).attr("y2", gy - 11)
+          .attr("stroke", "#ecebe5").attr("stroke-width", 1);
       }
-      svg.append("text").attr("x", LEFT + BAR_W + 10).attr("y", y + 15)
-        .style("font", "600 11px var(--mono)").attr("fill", "var(--ink)").text(r.txt);
+
+      // Metric title on far left
+      svg.append("text").attr("class", "disk-label").attr("x", 12).attr("y", gy + 18).text(g.title);
+      svg.append("text").attr("x", 12).attr("y", gy + 33).style("font", "9.5px var(--mono)").attr("fill", "var(--muted)").text(g.sub);
+
+      // Reference vertical ticks spanning both bars in this group
+      if (g.refs) {
+        g.refs.forEach(rf => {
+          const rx = LEFT + (rf.val / g.max) * BAR_W;
+          svg.append("line").attr("x1", rx).attr("x2", rx).attr("y1", gy - 1).attr("y2", gy + 45)
+            .attr("stroke", "#9a9c9e").attr("stroke-dasharray", "3 2").attr("stroke-width", 1);
+          svg.append("text").attr("x", rx).attr("y", gy - 3).attr("text-anchor", "middle")
+            .style("font", "8.5px var(--mono)").attr("fill", "var(--muted)").text(rf.lbl);
+        });
+      }
+
+      g.bars.forEach((b, bi) => {
+        const by = gy + bi * 24;
+        const isPref = b.topo === w.bestTopo;
+
+        // Subtle highlight backdrop behind the preferred geometry's row when recommended is active
+        if (isPref && showStrongRec) {
+          svg.append("rect").attr("x", 142).attr("y", by - 2).attr("width", W - 154).attr("height", 21).attr("rx", 3)
+            .attr("fill", "rgba(47,158,68,0.08)");
+        }
+
+        // Sub-row topology label
+        svg.append("text").attr("x", LEFT - 8).attr("y", by + 13).attr("text-anchor", "end")
+          .style("font", `${isPref ? "600 " : ""}10.5px var(--mono)`)
+          .attr("fill", isPref ? "var(--rec)" : "var(--muted)")
+          .text(isPref ? `★ ${b.lbl}` : b.lbl);
+
+        // Bar track + filled bar
+        svg.append("rect").attr("x", LEFT).attr("y", by).attr("width", BAR_W).attr("height", 17).attr("rx", 3)
+          .attr("fill", "#f0efe9");
+        const wPx = Math.max(4, Math.min(BAR_W, (b.val / g.max) * BAR_W));
+        svg.append("rect").attr("x", LEFT).attr("y", by).attr("width", wPx).attr("height", 17).attr("rx", 3)
+          .attr("fill", b.col);
+
+        // Value readout on right
+        svg.append("text").attr("x", LEFT + BAR_W + 10).attr("y", by + 12.5)
+          .style("font", "600 10.5px var(--mono)")
+          .attr("fill", isPref && showStrongRec ? "var(--rec)" : "var(--ink)")
+          .text(b.txt);
+      });
     });
 
+    const worstSev = hasBad ? "bad" : (hasWarn && !showStrongRec ? "warn" : "ok");
     status.attr("class", "status " + worstSev)
-      .text(worstSev === "bad" ? `Pitfall detected (${writeAmp.toFixed(1)}× write amp)`
-        : worstSev === "warn" ? `Suboptimal (${spaceEffPct.toFixed(0)}% eff · ${relThroughput}% speed)`
-        : `Tuned (${writeAmp.toFixed(1)}× amp · ${spaceEffPct.toFixed(0)}% eff)`);
+      .text(hasBad
+        ? `Pitfall (Z2 ${cur.raidz2.writeAmp.toFixed(1)}× · Mirror ${cur.mirror.writeAmp.toFixed(1)}×)`
+        : `Preferred: ${prefName} (${prefSpd}% vs ${altSpd}%)`);
 
-    explain.text(issues.map(i => `• ${i.msg}`).join("\n"));
+    const lines = [
+      `• PREFERRED GEOMETRY — ${prefName}: for ${w.label}, ${w.whyBest}`,
+      ...issues.map(i => `• ${i.msg}`),
+    ];
+    explain.text(lines.join("\n"));
   }
   render();
 }
