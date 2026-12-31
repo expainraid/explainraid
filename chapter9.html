@@ -12,7 +12,7 @@
 <header class="top">
   <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <b>Ch 9</b> · <a href="chapter10.html">Ch 10</a> · <a href="glossary.html">Glossary</a></span></span>
   <nav>
-    <a href="#why-zfs">Why ZFS</a><a href="#mapping">RAID → ZFS</a><a href="#mirror">RAID 1 vs Mirror</a><a href="#raidz">RAID 5 vs RAID-Z</a><a href="#tradeoffs">Strengths &amp; Limits</a>
+    <a href="#why-zfs">Why ZFS</a><a href="#mapping">RAID → ZFS</a><a href="#mirror">RAID 1 vs Mirror</a><a href="#raidz">RAID 5 vs RAID-Z</a><a href="#raidz-detail">RAID-Z Detail</a><a href="#tradeoffs">Strengths &amp; Limits</a>
   </nav>
 </header>
 
@@ -89,8 +89,51 @@
   </div>
 </section>
 
+<section id="raidz-detail" class="level">
+  <h2><span class="tag">9.5</span> RAID-Z in detail</h2>
+  <p>Section 9.4 showed that a single 4 KB write on a 5-disk <code>raidz1</code> allocates only 2 sectors (<code>1D + 1P</code>). Three natural follow-up questions immediately arise: <b>where does a second 4 KB write land</b>, <b>what happens to the first parity sector</b>, and <b>how does ZFS find parity again</b> without fixed stripes?</p>
+
+  <h3 class="sub">Worked example: consecutive 4 KB writes on 5-disk RAID-Z1</h3>
+  <p>OpenZFS treats a RAID-Z vdev as one continuous logical stream of <code>ashift</code>-sized sectors (<code>4 KB</code> when <code>ashift=12</code>) wrapped sequentially across all <code>dcols = 5</code> disks (<code>disk 0 .. disk 4</code>). Because every record is allocated independently in free space, <b>a second 4 KB write never joins or modifies the first write's stripe</b> — it receives its own fresh 2-sector (<code>asize = 8 KB</code>) allocation. Suppose the metaslab allocator places three consecutive 4 KB writes back-to-back starting at logical sector <code>b = 0</code> (<code>io_offset = 0</code>):</p>
+  <ul class="facts">
+    <li><b>Write 1 (<code>b = 0</code>, <code>io_offset = 0 KB</code>, <code>asize = 8 KB</code>):</b> starts on disk <code>f = 0 % 5 = 0</code>, <code>row = floor(0 / 5) = 0</code> → <b><code>P1</code> on <code>disk 0, row 0</code></b> and <b><code>D1</code> on <code>disk 1, row 0</code></b>.</li>
+    <li><b>Write 2 (<code>b = 2</code>, <code>io_offset = 8 KB</code>, <code>asize = 8 KB</code>):</b> starts on disk <code>f = 2 % 5 = 2</code>, <code>row = floor(2 / 5) = 0</code> → <b><code>P2</code> on <code>disk 2, row 0</code></b> and <b><code>D2</code> on <code>disk 3, row 0</code></b>. Neither <code>P1</code> nor <code>D1</code> is read or touched; <code>D1</code> and <code>D2</code> never share a parity sector.</li>
+    <li><b>Write 3 (<code>b = 4</code>, <code>io_offset = 16 KB</code>, <code>asize = 8 KB</code>):</b> starts on disk <code>f = 4 % 5 = 4</code>, <code>row = 0</code> → <b><code>P3</code> on <code>disk 4, row 0</code></b>, while column 1 wraps past <code>disk 4</code> (<code>(4 + 1) % 5 = 0</code>, incrementing the row) → <b><code>D3</code> on <code>disk 0, row 1</code></b>.</li>
+  </ul>
+  <p class="note">Note: Section 9.4 drew <code>D</code> on the left and <code>P</code> on the right for visual symmetry with RAID 5. On disk, OpenZFS always places parity columns first (<code>col 0 .. nparity-1</code>), and for single-parity RAID-Z1 swaps columns <code>0</code> and <code>1</code> whenever bit 20 of <code>io_offset</code> is <code>1</code> (every 1 MiB) so no drive becomes a parity hot spot on full-width writes. In a busy pool, Write 2 does not have to be adjacent to Write 1 — the allocator picks any free <code>8 KB</code> extent, and the same wrapping formula assigns its two disks.</p>
+
+  <h3 class="sub">What happens to the previous parity block (<code>P1</code>)?</h3>
+  <ul class="facts">
+    <li><b>If Write 2 is a different record:</b> <code>P1</code> and <code>D1</code> remain untouched on <code>disk 0, row 0</code> and <code>disk 1, row 0</code>. Each 4 KB record keeps its own private <code>P&nbsp;=&nbsp;D</code> parity sector.</li>
+    <li><b>If Write 2 overwrites Record 1:</b> CoW still never overwrites <code>P1</code> or <code>D1</code> in place. ZFS writes new <code>P1'</code> and <code>D1'</code> to free sectors, updates the parent block pointer in the next TXG, and then frees the entire old <code>8 KB</code> allocation (both <code>P1</code> and <code>D1</code> together) in the vdev's space map — unless a snapshot still references it, in which case both sectors stay pinned on disk until that snapshot is destroyed.</li>
+  </ul>
+
+  <h3 class="sub">How ZFS finds parity without a parity table</h3>
+  <p>Parity blocks have <b>no block pointer and no separate metadata table</b>. Every data record is referenced by a 128-byte parent <b>block pointer</b> (<code>blkptr_t</code>) storing its <b>Data Virtual Address (<code>DVA</code>)</b> — <code>(vdev_id, io_offset, asize)</code> — plus the compressed payload size <code>psize</code>, checksum, and (for OpenZFS 2.3+ expanded RAID-Z vdevs) its <code>physical birth txg</code>. Combined with the vdev's static geometry (<code>dcols</code>, <code>nparity</code>, <code>ashift</code>), OpenZFS runs <code>vdev_raidz_map_alloc()</code> to compute every parity and data <code>(disk, row)</code> deterministically on the fly:</p>
+  <pre class="parity-live">b = io_offset &gt;&gt; ashift          // starting logical sector on the RAID-Z vdev
+s = psize &gt;&gt; ashift              // data sectors in this record
+f = b % dcols                    // starting disk index
+o = (b / dcols) &lt;&lt; ashift        // starting byte offset (row) on each disk
+col c -&gt; disk (f + c) % dcols, offset o (+ 1 sector if f + c &gt;= dcols)
+  cols 0 .. nparity-1 = parity   |   cols nparity .. acols-1 = data</pre>
+  <p>On a normal healthy read, ZFS evaluates this mapping, reads <b>only the data columns</b> (skipping parity completely), and verifies the payload against the <code>blkptr_t</code> checksum. It fetches the deterministically mapped parity column(s) only when a disk fails, a checksum mismatches, or during a scrub or resilver.</p>
+
+  <p class="viz-caption"><b>Click any record cell</b> to inspect its <code>blkptr_t</code> → <code>vdev_raidz_map_alloc()</code> disk/row math, click <b>Write next 4 KB</b> to watch records wrap onto <code>row 1</code> and <code>row 2</code>, or click <b>Overwrite W1 (CoW)</b> with <b>Snapshot</b> OFF vs ON to see what happens to <code>P1</code> and <code>D1</code>.</p>
+  <div class="viz" id="raidz-detail-viz"></div>
+
+  <div class="aside">
+    <p><b>External references (OpenZFS specification &amp; implementation):</b></p>
+    <ul class="facts">
+      <li><a href="https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Pool%20Structure/RAIDZ.html" target="_blank" rel="noopener">OpenZFS Documentation — RAIDZ</a>: dynamic stripe widths, small-record 50% efficiency, read-only-data-columns behavior, and RAID-Z expansion.</li>
+      <li><a href="https://mminkus.github.io/zfs-ondiskformat/11-raidz/" target="_blank" rel="noopener">ZFS On-Disk Format, Ch. 11 — RAID-Z and dRAID</a>: full <code>vdev_raidz_map_alloc()</code> formulas, 1 MiB single-parity column swap, skip-sector padding, and time-dependent expansion geometry.</li>
+      <li><a href="https://mminkus.github.io/zfs-ondiskformat/02-block-pointers/" target="_blank" rel="noopener">ZFS On-Disk Format, Ch. 2 — Block Pointers &amp; DVAs</a>: 128-byte <code>blkptr_t</code> layout, <code>DVA</code> encoding (<code>vdev</code>, <code>offset</code>, <code>asize</code>), and <code>LSIZE</code> / <code>PSIZE</code> / <code>ASIZE</code>.</li>
+      <li><a href="https://github.com/openzfs/zfs/blob/master/module/zfs/vdev_raidz.c" target="_blank" rel="noopener">OpenZFS Source — <code>module/zfs/vdev_raidz.c</code></a>: kernel implementation of <code>vdev_raidz_map_alloc()</code>, single-data-column parity copy, and read/write child I/O dispatch.</li>
+    </ul>
+  </div>
+</section>
+
 <section id="tradeoffs" class="level">
-  <h2><span class="tag">9.5</span> ZFS strengths, weaknesses &amp; when classic RAID still wins</h2>
+  <h2><span class="tag">9.6</span> ZFS strengths, weaknesses &amp; when classic RAID still wins</h2>
   <p>ZFS is not a drop-in upgrade in every environment. Its unified CoW design brings major integrity and operational wins, paired with real resource and flexibility costs:</p>
   <ul class="facts">
     <li><b>Where ZFS wins:</b> zero write hole without BBU hardware, end-to-end self-healing checksums, allocated-only resilvering, instant zero-cost CoW snapshots and incremental replication, and inline LZ4/ZSTD compression.</li>

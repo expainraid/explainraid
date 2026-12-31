@@ -733,7 +733,295 @@ function raidzView(el) {
   render(false);
 }
 
-// --- 9.5 Strengths, weaknesses & constraint picker ---
+// --- 9.5 RAID-Z in detail: worked 4 KB multi-write + DVA mapping ---
+function raidzDetailView(el) {
+  const DCOLS = 5, NPARITY = 1, ROWS = 3, TOTAL_SECTORS = DCOLS * ROWS;
+  let records = [], nextNum = 3, nextB = 4, w1Overwritten = false, snapPin = false;
+  let selectedId = "w2", lastAction = "init";
+
+  function map4KB(b) {
+    const f = b % DCOLS;
+    const oRow = Math.floor(b / DCOLS);
+    const pCol = { disk: f, row: oRow, bIdx: b, offKB: oRow * 4 };
+    const rawCol1 = f + 1;
+    const wrapped = rawCol1 >= DCOLS;
+    const dDisk = wrapped ? rawCol1 - DCOLS : rawCol1;
+    const dRow = wrapped ? oRow + 1 : oRow;
+    const dCol = { disk: dDisk, row: dRow, bIdx: b + 1, offKB: dRow * 4, wrapped };
+    return { b, ioOffKB: b * 4, f, oRow, pCol, dCol, wrapped };
+  }
+
+  function resetState() {
+    records = [
+      { id: "w1", label: "W1", pLbl: "P1", dLbl: "D1", b: 0, state: "live" },
+      { id: "w2", label: "W2", pLbl: "P2", dLbl: "D2", b: 2, state: "live" },
+    ];
+    nextNum = 3;
+    nextB = 4;
+    w1Overwritten = false;
+    selectedId = "w2";
+    lastAction = "init";
+  }
+  resetState();
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const btnWrite = bar.append("button").text("Write next 4 KB").on("click", () => {
+    if (nextB + 2 > TOTAL_SECTORS) return;
+    const rec = {
+      id: `w${nextNum}`, label: `W${nextNum}`,
+      pLbl: `P${nextNum}`, dLbl: `D${nextNum}`,
+      b: nextB, state: "live",
+    };
+    records.push(rec);
+    selectedId = rec.id;
+    lastAction = "append";
+    nextNum += 1;
+    nextB += 2;
+    render();
+  });
+  const btnOverwrite = bar.append("button").text("Overwrite W1 (CoW)").on("click", () => {
+    if (w1Overwritten || nextB + 2 > TOTAL_SECTORS) return;
+    const w1 = records.find(r => r.id === "w1");
+    if (w1) w1.state = "old";
+    const rec = {
+      id: "w1p", label: "W1'", pLbl: "P1'", dLbl: "D1'",
+      b: nextB, state: "live", replaces: "w1",
+    };
+    records.push(rec);
+    selectedId = rec.id;
+    w1Overwritten = true;
+    lastAction = "overwrite";
+    nextB += 2;
+    render();
+  });
+  bar.append("button").text("Reset (W1 + W2)").on("click", () => {
+    resetState();
+    render();
+  });
+  const status = bar.append("span").attr("class", "status");
+
+  const snapBar = root.append("div").attr("class", "tree-controls");
+  snapBar.append("span").attr("class", "lvl-tag").text("Snapshot pinning:");
+  const snapBtns = [
+    { val: false, lbl: "OFF" },
+    { val: true,  lbl: "ON (@snap1)" },
+  ].map(o => snapBar.append("button").attr("class", "mini-btn").text(o.lbl).on("click", () => {
+    snapPin = o.val;
+    lastAction = "snap";
+    render();
+  }));
+  snapBar.append("span").attr("class", "lvl-count").text("dcols=5 · nparity=1 · ashift=12 (4 KB)");
+
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render() {
+    btnWrite.attr("disabled", nextB + 2 > TOTAL_SECTORS ? true : null);
+    btnOverwrite.attr("disabled", (w1Overwritten || nextB + 2 > TOTAL_SECTORS) ? true : null);
+    snapBtns.forEach((b, i) => b.classed("active", snapPin === (i === 1)));
+
+    const sel = records.find(r => r.id === selectedId) || records[records.length - 1];
+    const selMap = map4KB(sel.b);
+    const liveCount = records.filter(r => r.state === "live").length;
+
+    if (w1Overwritten && lastAction === "overwrite") {
+      status.attr("class", snapPin ? "status warn" : "status ok")
+        .text(snapPin ? "W1' written · old P1+D1 pinned" : "W1' written · old P1+D1 freed");
+    } else if (sel.state === "old") {
+      status.attr("class", snapPin ? "status warn" : "status")
+        .text(snapPin ? `${liveCount} live · ${sel.label} (@snap1, b=${sel.b})` : `${liveCount} live · ${sel.label} (freed, b=${sel.b})`);
+    } else if (selMap.wrapped) {
+      status.attr("class", "status warn").text(`${liveCount} live · ${sel.label} wraps row ${selMap.pCol.row}→${selMap.dCol.row}`);
+    } else {
+      status.attr("class", "status ok").text(`${liveCount} live · ${sel.label} at b=${sel.b} (off ${selMap.ioOffKB} KB)`);
+    }
+
+    // Build lookup from logical sector b (0..14) -> { rec, role: "P"|"D" }
+    const cellMap = new Map();
+    records.forEach(rec => {
+      const m = map4KB(rec.b);
+      cellMap.set(m.pCol.bIdx, { rec, role: "P", m });
+      cellMap.set(m.dCol.bIdx, { rec, role: "D", m });
+    });
+
+    svgWrap.html("");
+    const W = 680, H = 336;
+    const LEFT = 80, colW = 108, colGap = 10, cellH = 46, rowGap = 10, gridY = 30;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    // Disk column headers
+    for (let d = 0; d < DCOLS; d++) {
+      const cx = LEFT + d * (colW + colGap) + colW / 2;
+      svg.append("text").attr("class", "disk-label").attr("x", cx).attr("y", 18)
+        .attr("text-anchor", "middle").text(`disk ${d}`);
+    }
+
+    // Row labels + cells
+    for (let r = 0; r < ROWS; r++) {
+      const ry = gridY + r * (cellH + rowGap);
+      svg.append("text").attr("x", LEFT - 10).attr("y", ry + 20).attr("text-anchor", "end")
+        .style("font", "600 11px var(--mono)").attr("fill", "var(--ink)").text(`row ${r}`);
+      svg.append("text").attr("x", LEFT - 10).attr("y", ry + 34).attr("text-anchor", "end")
+        .style("font", "9.5px var(--mono)").attr("fill", "var(--muted)").text(`off ${r * 4} KB`);
+
+      for (let d = 0; d < DCOLS; d++) {
+        const bIdx = r * DCOLS + d;
+        const cx = LEFT + d * (colW + colGap);
+        const hit = cellMap.get(bIdx);
+
+        if (!hit) {
+          svg.append("rect").attr("x", cx).attr("y", ry).attr("width", colW).attr("height", cellH).attr("rx", 5)
+            .attr("fill", "#fafaf7").attr("stroke", "#d5d3ca").attr("stroke-dasharray", "4 3");
+          svg.append("text").attr("x", cx + colW / 2).attr("y", ry + 21).attr("text-anchor", "middle")
+            .style("font", "10.5px var(--mono)").attr("fill", "var(--muted)").text(`b = ${bIdx}`);
+          svg.append("text").attr("x", cx + colW / 2).attr("y", ry + 35).attr("text-anchor", "middle")
+            .style("font", "9px var(--mono)").attr("fill", "#9b9d9f").text("free (4 KB)");
+          continue;
+        }
+
+        const { rec, role } = hit;
+        const isSel = rec.id === sel.id;
+        const isOld = rec.state === "old";
+        const isFreed = isOld && !snapPin;
+        const isPinned = isOld && snapPin;
+
+        const g = svg.append("g").style("cursor", "pointer").on("click", () => {
+          selectedId = rec.id;
+          lastAction = "select";
+          render();
+        });
+
+        let fill = role === "P" ? "var(--parity)" : "var(--data)";
+        let stroke = isSel ? "var(--ink)" : "none";
+        let sw = isSel ? 2.5 : 1;
+        let dash = null;
+        let txtCol = "#fff";
+        let subCol = "rgba(255,255,255,0.88)";
+
+        if (isFreed) {
+          fill = "#f6f5f1";
+          stroke = isSel ? "var(--ink)" : "#b9b7ae";
+          sw = isSel ? 2.5 : 1.2;
+          dash = isSel ? null : "4 3";
+          txtCol = "var(--muted)";
+          subCol = "#8a8c90";
+        } else if (isPinned) {
+          fill = "var(--mirror)";
+          stroke = isSel ? "var(--ink)" : "#455266";
+          sw = isSel ? 2.5 : 1;
+        }
+
+        const rect = g.append("rect").attr("x", cx).attr("y", ry).attr("width", colW).attr("height", cellH).attr("rx", 5)
+          .attr("fill", fill).attr("stroke", stroke).attr("stroke-width", sw);
+        if (dash) rect.attr("stroke-dasharray", dash);
+
+        const mainLbl = isFreed
+          ? `${role === "P" ? rec.pLbl : rec.dLbl} (freed)`
+          : isPinned
+            ? `${role === "P" ? rec.pLbl : rec.dLbl} @snap1`
+            : role === "P"
+              ? `${rec.pLbl} = ${rec.dLbl}`
+              : `${rec.dLbl} (4 KB)`;
+        const subLbl = isFreed
+          ? `b=${bIdx} · space map`
+          : `b=${bIdx} · col ${role === "P" ? 0 : 1} (${role})`;
+
+        g.append("text").attr("x", cx + colW / 2).attr("y", ry + 20).attr("text-anchor", "middle")
+          .style("font", "600 11.5px var(--mono)").attr("fill", txtCol).text(mainLbl);
+        g.append("text").attr("x", cx + colW / 2).attr("y", ry + 35).attr("text-anchor", "middle")
+          .style("font", "9.5px var(--mono)").attr("fill", subCol).text(subLbl);
+      }
+    }
+
+    // Compact legend row between grid and inspector card
+    const legY = 204;
+    const legs = [
+      { x: 80,  fill: "var(--parity)", stroke: "none", dash: null, lbl: "col 0: Parity" },
+      { x: 200, fill: "var(--data)",   stroke: "none", dash: null, lbl: "col 1: Data" },
+      { x: 308, fill: "#f6f5f1",       stroke: "#b9b7ae", dash: "3 2", lbl: "Freed" },
+      { x: 384, fill: "var(--mirror)", stroke: "none", dash: null, lbl: "Pinned @snap1" },
+      { x: 512, fill: "#fff",          stroke: "var(--ink)", dash: null, lbl: "Selected blkptr_t" },
+    ];
+    legs.forEach(l => {
+      const r = svg.append("rect").attr("x", l.x).attr("y", legY - 9).attr("width", 11).attr("height", 11).attr("rx", 2)
+        .attr("fill", l.fill).attr("stroke", l.stroke).attr("stroke-width", l.stroke === "var(--ink)" ? 2 : 1);
+      if (l.dash) r.attr("stroke-dasharray", l.dash);
+      svg.append("text").attr("x", l.x + 16).attr("y", legY).style("font", "10px var(--mono)")
+        .attr("fill", "var(--muted)").text(l.lbl);
+    });
+
+    // Bottom blkptr_t -> vdev_raidz_map_alloc() inspector card
+    const cardY = 220;
+    svg.append("rect").attr("x", 18).attr("y", cardY).attr("width", W - 36).attr("height", 108).attr("rx", 6)
+      .attr("fill", "#fafaf7").attr("stroke", "#dcdad3");
+
+    const stateTag = sel.state === "live" ? "live" : (snapPin ? "pinned @snap1" : "freed");
+    svg.append("text").attr("x", 32).attr("y", cardY + 20)
+      .style("font", "600 10.5px var(--mono)").attr("fill", "var(--ink)")
+      .text(`blkptr_t [${sel.label} · ${stateTag}]: DVA=(vdev 0, off ${selMap.ioOffKB} KB, asize 8 KB) · psize=4 KB · cksum=fletcher4`);
+
+    svg.append("text").attr("x", 32).attr("y", cardY + 39)
+      .style("font", "10.5px var(--mono)").attr("fill", "#3b3d40")
+      .text(`vdev_raidz_map_alloc(): b = ${selMap.ioOffKB} KB / 4 KB = ${selMap.b} · s = 1 · f = ${selMap.b} % 5 = ${selMap.f} · o = floor(${selMap.b}/5) = row ${selMap.oRow}`);
+
+    // Parity & Data placement pills
+    const pillY = cardY + 51;
+    svg.append("rect").attr("x", 32).attr("y", pillY).attr("width", 292).attr("height", 24).attr("rx", 4)
+      .attr("fill", "#fdf2e6").attr("stroke", "var(--parity)");
+    svg.append("text").attr("x", 32 + 146).attr("y", pillY + 15.5).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", "var(--parity)")
+      .text(`col 0 (${sel.pLbl}): disk ${selMap.pCol.disk}, row ${selMap.pCol.row} (off ${selMap.pCol.offKB} KB)`);
+
+    svg.append("rect").attr("x", 336).attr("y", pillY).attr("width", 312).attr("height", 24).attr("rx", 4)
+      .attr("fill", "#edf3fa").attr("stroke", "var(--data)");
+    const dPillTxt = selMap.wrapped
+      ? `col 1 (${sel.dLbl}): disk ${selMap.dCol.disk}, row ${selMap.dCol.row} (wrapped)`
+      : `col 1 (${sel.dLbl}): disk ${selMap.dCol.disk}, row ${selMap.dCol.row} (off ${selMap.dCol.offKB} KB)`;
+    svg.append("text").attr("x", 336 + 156).attr("y", pillY + 15.5).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", "var(--data)").text(dPillTxt);
+
+    // Read-path footer line
+    const readLine = (sel.state === "old" && !snapPin)
+      ? `Unreferenced extent: both ${sel.pLbl} and ${sel.dLbl} (8 KB) returned to vdev space map after TXG commit.`
+      : `Healthy read: reads ONLY col 1 (disk ${selMap.dCol.disk}, row ${selMap.dCol.row}) + hash · col 0 (${sel.pLbl}) only on error/scrub`;
+    svg.append("text").attr("x", 32).attr("y", cardY + 95)
+      .style("font", "600 10px var(--mono)")
+      .attr("fill", (sel.state === "old" && !snapPin) ? "var(--muted)" : "var(--rec)")
+      .text(readLine);
+
+    // Dynamic prose note below the diagram
+    if (lastAction === "overwrite") {
+      explain.text(
+        `CoW overwrite of W1: ZFS never overwrote P1 or D1 in place. Instead it allocated a brand-new 8 KB extent at b=${selMap.b} (P1' on disk ${selMap.pCol.disk} row ${selMap.pCol.row}, D1' on disk ${selMap.dCol.disk} row ${selMap.dCol.row}) and flipped the live blkptr_t atomically in the next TXG. ` +
+        (snapPin
+          ? "Because @snap1 still references W1's old blkptr_t, both P1 and D1 on disk 0–1 (row 0) stay pinned on disk until @snap1 is destroyed."
+          : "Because no snapshot references W1, the entire old 8 KB allocation (both P1 and D1 on disk 0–1, row 0) is returned to the vdev space map for future reuse.")
+      );
+    } else if (selMap.wrapped) {
+      explain.text(
+        `Row wrap on ${sel.label} (b=${selMap.b}): col 0 (${sel.pLbl}) lands on disk ${selMap.pCol.disk}, row ${selMap.pCol.row}. Adding 1 exceeds disk 4, so col 1 (${sel.dLbl}) wraps to (4+1)%5 = disk ${selMap.dCol.disk} and advances to row ${selMap.dCol.row} (offset ${selMap.dCol.offKB} KB). Because 5 disks and 2-sector allocations are coprime, parity automatically rotates across all 5 disks.`
+      );
+    } else if (sel.id === "w2") {
+      explain.text(
+        "Worked second 4 KB write (W2): rather than touching W1's stripe on disk 0–1, ZFS allocates a fresh 8 KB extent at b=2 (io_offset = 8 KB). vdev_raidz_map_alloc() places P2 on disk 2, row 0 and D2 on disk 3, row 0. P1 and D1 remain untouched, and future reads locate D2 (and P2 on error) deterministically from W2's blkptr_t."
+      );
+    } else if (sel.state === "old") {
+      explain.text(
+        snapPin
+          ? `Pinned W1 (@snap1): still reachable via @snap1's block pointer (DVA offset 0 KB, psize 4 KB). Both P1 (disk 0, row 0) and D1 (disk 1, row 0) remain intact while live reads follow W1'.`
+          : `Freed W1: after W1' committed in a new TXG with no snapshots referencing offset 0 KB, ZFS freed both P1 (disk 0, row 0) and D1 (disk 1, row 0) together as one 8 KB range in the space map.`
+      );
+    } else {
+      explain.text(
+        `${sel.label} at b=${selMap.b} (io_offset = ${selMap.ioOffKB} KB, asize = 8 KB): col 0 (${sel.pLbl}) lands on disk ${selMap.pCol.disk}, row ${selMap.pCol.row} and col 1 (${sel.dLbl}) on disk ${selMap.dCol.disk}, row ${selMap.dCol.row}. No parity lookup table is stored anywhere — ZFS recomputes these exact coordinates from blkptr_t on every read.`
+      );
+    }
+  }
+  render();
+}
+
+// --- 9.6 Strengths, weaknesses & constraint picker ---
 function fitView(el) {
   const CONSTRAINTS = [
     { id: "rot",  lbl: "Zero bit-rot tolerance",     wZfs: 3, wRaid: 0, why: "ZFS Merkle checksums detect and self-heal silent corruption automatically." },
@@ -801,4 +1089,5 @@ collapseView(document.getElementById("collapse-viz"));
 conceptMapView(document.getElementById("map-viz"));
 mirrorView(document.getElementById("mirror-viz"));
 raidzView(document.getElementById("raidz-viz"));
+raidzDetailView(document.getElementById("raidz-detail-viz"));
 fitView(document.getElementById("fit-viz"));
