@@ -40,11 +40,12 @@
 
 <section id="cow-merkle" class="level">
   <h2><span class="tag">10.2</span> CoW, Merkle trees, snapshots, clones &amp; incremental replication</h2>
-  <p>Every block in a ZFS pool is part of a single self-verifying <b>Merkle tree</b> rooted at an <b>uberblock</b>. Each parent block stores both the physical address and the cryptographic/Fletcher checksum of its children. Whenever a Transaction Group (TXG) modifies data:</p>
+  <p>Every block in a ZFS pool belongs to a single self-verifying <b>Merkle tree</b> rooted at an <b>uberblock</b>. Each parent block pointer records the physical address, checksum, and birth Transaction Group (TXG) of its children. Because ZFS never modifies live blocks in place, four core features fall straight out of that one data structure:</p>
   <ul class="facts">
-    <li><b>Atomic CoW commit:</b> ZFS writes the modified leaf block into free space, then writes new parent pointers with updated hashes all the way up to a new uberblock — never overwriting live blocks in place.</li>
-    <li><b>Zero-cost snapshots (and the deletion trap):</b> taking a snapshot merely pins the current uberblock (0 extra data blocks). Modifying or <i>deleting</i> a file in the live dataset only unlinks it from the new tree — the old blocks remain pinned by the snapshot, so <b>deleting a snapshotted file frees 0 bytes</b> until the snapshot is destroyed.</li>
-    <li><b>Instant clones &amp; O(changed) replication:</b> a <b>clone</b> is a writable branch off a snapshot (0 bytes until diverged). For backups, <code>zfs send -i @snap1 @snap2</code> compares two Merkle roots and skips any subtree whose parent hash matches — shipping only changed blocks without scanning millions of files.</li>
+    <li><b>Atomic CoW commits:</b> to modify data, ZFS writes the new leaf block into free space, then writes updated parent pointers and hashes all the way up to a new uberblock — flipping the pool atomically from the old state to the new one.</li>
+    <li><b>Zero-cost snapshots (and the deletion trap):</b> taking a snapshot simply pins the dataset's current root pointer (0 extra data blocks). Modifying or <i>deleting</i> a file in the live dataset only unlinks it from the new tree; the old blocks stay referenced by the snapshot, so <b>deleting a snapshotted file frees 0 bytes</b> until the snapshot is destroyed.</li>
+    <li><b>Instant clones:</b> a <b>clone</b> is a writable dataset branched from a snapshot, sharing all of its blocks (0 extra bytes) until new writes diverge via CoW.</li>
+    <li><b>O(changed) incremental replication:</b> because every block pointer records the TXG in which its subtree last changed (its <code>birth txg</code>), <code>zfs send -i @snap1 @snap2</code> walks the tree and skips any unchanged subtree in one step — shipping only modified blocks without scanning millions of files.</li>
   </ul>
   <p class="viz-caption"><b>Step through CoW edits, snapshots, deletions, clones, and incremental <code>zfs send</code></b> to watch how blocks are shared, pinned, or freed.</p>
   <div class="viz" id="merkle-viz"></div>
