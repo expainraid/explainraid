@@ -56,6 +56,36 @@
       <li><b>No parent-child dependency:</b> a dataset clone pins its origin snapshot (blocking <code>zfs destroy</code> until promoted), whereas block-cloned files are symmetric peers — you can delete either the original or the copy in any order, and the physical blocks are freed as soon as the last <code>BRT</code> reference disappears.</li>
       <li><b>No rollback or history:</b> snapshots provide point-in-time recovery and incremental <code>zfs send -i</code> anchors; block cloning is purely a fast, zero-copy file duplication mechanism. (<a href="https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Data%20Storage/Block%20Cloning.html" target="_blank" rel="noopener">OpenZFS Block Cloning docs</a> · <a href="https://mminkus.github.io/zfs-ondiskformat/14-dedup-and-cloning/" target="_blank" rel="noopener">ZFS On-Disk Format, Ch. 14</a>)</li>
     </ul>
+    <p><b>Cost of snapshots vs dataset clones (<code>zfs clone</code>):</b> both are <b>O(1)</b> to create and start at <b>0 extra data bytes</b>, because neither copies data blocks. Their real cost differences appear over time — as data diverges, when space must be reclaimed, and when you try to delete old datasets (<a href="https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Datasets/Snapshots%20and%20Clones.html" target="_blank" rel="noopener">OpenZFS Snapshots &amp; Clones docs</a>):</p>
+    <div class="table-wrap" style="margin:10px 0">
+      <table style="font-size:13px">
+        <tr>
+          <th style="text-align:left">Cost dimension</th>
+          <th style="text-align:left">Snapshot</th>
+          <th style="text-align:left">Dataset clone</th>
+        </tr>
+        <tr>
+          <td>Creation time &amp; space</td>
+          <td style="text-align:left;font-family:var(--sans)"><b>O(1)</b> — pins dataset root (~ms, <code>0 B</code> data)</td>
+          <td style="text-align:left;font-family:var(--sans)"><b>O(1)</b> — branches writable dataset from a snapshot (~ms, <code>0 B</code> data)</td>
+        </tr>
+        <tr>
+          <td>Space growth over time</td>
+          <td style="text-align:left;font-family:var(--sans)">One-sided: grows only as the <i>live parent</i> overwrites or deletes shared blocks</td>
+          <td style="text-align:left;font-family:var(--sans)">Two-sided: stores new writes inside the clone <i>plus</i> keeps the origin snapshot pinning old parent blocks</td>
+        </tr>
+        <tr>
+          <td>Retention / pinning cost</td>
+          <td style="text-align:left;font-family:var(--sans)">Independent: destroy any snapshot anytime to reclaim its uniquely pinned space</td>
+          <td style="text-align:left;font-family:var(--sans)">Locks its origin snapshot (blocks <code>zfs destroy</code> on the snapshot/parent until destroyed or reversed with <code>zfs promote</code>)</td>
+        </tr>
+        <tr>
+          <td>Destruction cost</td>
+          <td style="text-align:left;font-family:var(--sans)"><b>O(changed)</b> — walks the snapshot's deadlist asynchronously (<code>async_destroy</code>)</td>
+          <td style="text-align:left;font-family:var(--sans)"><b>O(clone writes)</b> — frees clone-only blocks via <code>livelist</code> (avoiding a full tree walk on sparse clones)</td>
+        </tr>
+      </table>
+    </div>
   </div>
 </section>
 
