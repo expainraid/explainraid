@@ -80,6 +80,15 @@
       </table>
     </div>
   </div>
+  <div class="aside">
+    <p><b>Physical block sharing (one disk block, multiple files):</b> because ZFS blocks are immutable under CoW, a single physical block on disk (one <code>DVA</code>) can be referenced by multiple files or dataset versions simultaneously — turning the pool's Merkle tree into a <b>Merkle DAG (Directed Acyclic Graph)</b>. Editing one file allocates a new block only for that writer, and the shared physical block is returned to free space only when its last reference disappears. Four mechanisms create shared blocks:</p>
+    <ul class="facts">
+      <li><b>Snapshots &amp; dataset clones:</b> live datasets, snapshots, and <code>zfs clone</code> branches share untouched blocks automatically via birth TXGs and deadlists.</li>
+      <li><b>Block cloning (OpenZFS 2.2+):</b> file-level CoW copies ("reflinks" via <code>copy_file_range(2)</code>) let separate files point to the same physical blocks using a lightweight per-vdev <b>Block Reference Table (BRT)</b>. On modern Linux (GNU coreutils 9.0+, where <code>cp</code> defaults to <code>--reflink=auto</code>) and FreeBSD (13.0+ with <code>vfs.zfs.bclone_enabled=1</code>), even a plain <code>cp src dst</code> within the same pool shares blocks automatically when <code>feature@block_cloning</code> is enabled — pass <code>cp --reflink=never</code> to force a fresh byte copy (<a href="https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Data%20Storage/Block%20Cloning.html" target="_blank" rel="noopener">OpenZFS Block Cloning docs</a>).</li>
+      <li><b>Inline deduplication (<code>dedup=on</code>):</b> unrelated writes with identical payloads automatically share one physical copy indexed by hash in the Deduplication Table (<code>DDT</code>, Section 10.4).</li>
+      <li><b>POSIX hard links (<code>ln</code>):</b> two directory entries inside one dataset point to the same file object (<code>dnode</code>) — unlike the CoW mechanisms above, edits through one name immediately appear in the other.</li>
+    </ul>
+  </div>
 </section>
 
 <section id="pipeline" class="level">
