@@ -12,7 +12,7 @@
 <header class="top">
   <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <a href="chapter9.html">Ch 9</a> · <b>Ch 10</b> · <a href="glossary.html">Glossary</a></span></span>
   <nav>
-    <a href="#topology">Topology</a><a href="#cow-merkle">CoW &amp; Snapshots</a><a href="#pipeline">ARC &amp; SLOG</a><a href="#tuning">Tuning &amp; Pitfalls</a>
+    <a href="#topology">Topology</a><a href="#cow-merkle">CoW &amp; Snapshots</a><a href="#pipeline">ARC &amp; SLOG</a><a href="#compression">Compression</a><a href="#tuning">Tuning</a>
   </nav>
 </header>
 
@@ -20,7 +20,7 @@
 <section class="intro">
   <p class="kicker">Chapter 10</p>
   <h1>ZFS Deep Dive</h1>
-  <p class="lede">Chapter 9 mapped RAID concepts onto ZFS. To actually design and run a ZFS pool safely in production, you need four mental models: <b>vdev failure domains</b>, the <b>CoW Merkle tree</b>, the <b>ARC/ZIL/SLOG pipeline</b>, and <b>workload tuning</b>.</p>
+  <p class="lede">Chapter 9 mapped RAID concepts onto ZFS. To actually design and run a ZFS pool safely in production, you need five mental models: <b>vdev failure domains</b>, the <b>CoW Merkle tree</b>, the <b>ARC/ZIL/SLOG pipeline</b>, <b>inline compression</b>, and <b>workload tuning</b>.</p>
 </section>
 
 <section id="topology" class="level">
@@ -85,7 +85,7 @@
     <ul class="facts">
       <li><b>Snapshots &amp; dataset clones:</b> live datasets, snapshots, and <code>zfs clone</code> branches share untouched blocks automatically via birth TXGs and deadlists.</li>
       <li><b>Block cloning (OpenZFS 2.2+):</b> file-level CoW copies ("reflinks" via <code>copy_file_range(2)</code>) let separate files point to the same physical blocks using a lightweight per-vdev <b>Block Reference Table (BRT)</b>. On modern Linux (GNU coreutils 9.0+, where <code>cp</code> defaults to <code>--reflink=auto</code>) and FreeBSD (13.0+ with <code>vfs.zfs.bclone_enabled=1</code>), even a plain <code>cp src dst</code> within the same pool shares blocks automatically when <code>feature@block_cloning</code> is enabled — pass <code>cp --reflink=never</code> to force a fresh byte copy (<a href="https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Data%20Storage/Block%20Cloning.html" target="_blank" rel="noopener">OpenZFS Block Cloning docs</a>).</li>
-      <li><b>Inline deduplication (<code>dedup=on</code>):</b> unrelated writes with identical payloads automatically share one physical copy indexed by hash in the Deduplication Table (<code>DDT</code>, Section 10.4).</li>
+      <li><b>Inline deduplication (<code>dedup=on</code>):</b> unrelated writes with identical payloads automatically share one physical copy indexed by hash in the Deduplication Table (<code>DDT</code>, Section 10.5).</li>
       <li><b>POSIX hard links (<code>ln</code>):</b> two directory entries inside one dataset point to the same file object (<code>dnode</code>) — unlike the CoW mechanisms above, edits through one name immediately appear in the other.</li>
     </ul>
   </div>
@@ -109,13 +109,86 @@
   </div>
 </section>
 
+<section id="compression" class="level">
+  <h2><span class="tag">10.4</span> ZFS compression</h2>
+  <p>ZFS compresses each filesystem record independently in RAM right before checksumming and allocating physical sectors on disk (default <code>compression=on</code>, which selects <b>LZ4</b> since OpenZFS 2.2; changing the property affects newly written blocks only). Unlike bolt-on archive tools, inline ZFS compression routinely improves <b>both space efficiency and effective throughput</b>:</p>
+  <ul class="facts">
+    <li><b>Higher space efficiency:</b> shrinking a record from logical size <code>lsize</code> to physical size <code>psize</code> allocates fewer sectors on disk — cutting both data blocks and mirror/RAID-Z parity overhead — and eliminates partial-record tail padding (such as the 129&nbsp;KB cliff in Chapter 9.3–9.4).</li>
+    <li><b>Higher effective throughput (CPU beats disk):</b> on modern CPUs, <code>LZ4</code> compresses at &gt;500&nbsp;MB/s and decompresses at &gt;1.5&nbsp;GB/s per core across parallel ZFS I/O threads, far faster than an HDD (~180&nbsp;MB/s) or SATA SSD (~500&nbsp;MB/s). Writing half as many physical sectors cuts disk wait time by far more than the microseconds spent compressing, pushing effective logical throughput <i>above</i> raw drive speed. Only fast NVMe arrays or heavy codecs (such as <code>zstd-12</code>) become CPU-bound on writes — and even high-level <code>ZSTD</code> decompresses at fast, level-independent speed on reads.</li>
+    <li><b>Larger effective RAM cache (Compressed ARC):</b> by default (<code>zfs_compressed_arc_enabled=1</code>), ZFS keeps blocks inside RAM ARC in their compressed on-disk form and decompresses on access — so 2×-compressible data effectively doubles RAM cache capacity and avoids disk reads altogether.</li>
+  </ul>
+
+  <h3 class="sub">Below vs. above one sector (<code>2^ashift</code>, typically 4&nbsp;KB)</h3>
+  <p>ZFS allocates disk space only in whole sectors of <code>2^ashift</code> bytes (4,096&nbsp;B at <code>ashift=12</code>) and requires a compressed record to save both <b>at least 12.5%</b> and <b>at least one whole sector</b> (<code>zio_write_compress()</code> in OpenZFS <code>zio.c</code>):</p>
+  <div class="cards" style="margin-top:10px">
+    <div class="card">
+      <h3>Compressed size &lt; 1 sector</h3>
+      <ul class="facts" style="font-size:14px;margin:6px 0 0">
+        <li><b>All zeros (<code>0&nbsp;B</code>):</b> whenever compression is not <code>off</code>, ZFS detects all-zero records and stores a <b>sparse hole</b> — 0 sectors written, 0 disk I/O.</li>
+        <li><b>1–112 bytes (<code>embedded_data</code>):</b> unencrypted level-0 records compressing to <code>≤ 112&nbsp;B</code> are stored <i>directly inside the 128-byte parent block pointer</i> (<code>blkptr_t</code>) — 0 disk sectors allocated and 0 extra data I/O on read or write.</li>
+        <li><b>113&nbsp;B to &lt; 1 sector:</b> ZFS cannot allocate a fractional sector, so it <b>rounds <code>psize</code> up to 1 full sector</b> and <b>zero-fills the remaining tail bytes</b>. Multi-sector records keep this (e.g. <code>8&nbsp;KB → 2.4&nbsp;KB → 4&nbsp;KB</code> saves 1 full sector), whereas a <b>1-sector record (<code>4&nbsp;KB</code>)</b> saves 0 sectors after rounding up — so ZFS discards the compressed buffer and stores it <b>uncompressed</b>.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Compressed size &gt; 1 sector</h3>
+      <ul class="facts" style="font-size:14px;margin:6px 0 0">
+        <li><b>Whole-sector ceiling rounding:</b> ZFS rounds <code>csize</code> up to <code>ceil(csize / sector) × sector</code> and <b>zero-pads the unused tail of the final sector</b>. That padding counts toward <code>psize</code> and <code>compressratio</code> (e.g. <code>16&nbsp;KB → 9.0&nbsp;KB</code> rounds to 3 sectors = <code>12&nbsp;KB</code>, or <code>1.33×</code>, not <code>1.78×</code>).</li>
+        <li><b>12.5% + 1-sector abort gate:</b> if the compressed output exceeds <code>floor(0.875 × lsize / sector) × sector</code> — saving under 12.5% or zero whole sectors — ZFS <b>aborts compression and writes the block uncompressed</b> (<code>compress=off</code>) so reads never burn CPU for negligible savings.</li>
+        <li><b>Early abort on incompressible data:</b> <code>LZ4</code> (and <code>ZSTD</code> on ≥128&nbsp;KB records) bails out early on already-compressed media or encrypted blobs to avoid wasting CPU.</li>
+      </ul>
+    </div>
+  </div>
+
+  <p class="viz-caption"><b>Pick a scenario or drag the compressed-size slider</b> across <code>&lt; 1 sector</code> and <code>&gt; 1 sector</code> boundaries — and vary <code>recordsize</code>, <code>ashift</code>, drive class, and codec — to inspect OpenZFS sector rounding, embedded pointers, abort thresholds, and effective throughput.</p>
+  <div class="viz" id="comp-viz"></div>
+
+  <div class="aside">
+    <p><b>Small-record compression cliff at <code>ashift=12</code> (4&nbsp;KB sectors):</b> combining whole-sector rounding with the 12.5% minimum-saving gate demands much higher compression ratios on small records (<a href="https://openzfs.github.io/openzfs-docs/Basic%20Concepts/Data%20Storage/Compression.html" target="_blank" rel="noopener">OpenZFS Compression docs</a> · <a href="https://openzfs.github.io/openzfs-docs/man/master/7/zfsprops.7.html" target="_blank" rel="noopener"><code>zfsprops(7)</code></a> · <a href="https://openzfs.github.io/openzfs-docs/man/master/7/zpool-features.7.html" target="_blank" rel="noopener"><code>zpool-features(7)</code></a>):</p>
+    <div class="table-wrap" style="margin:10px 0">
+      <table style="font-size:13px">
+        <tr>
+          <th style="text-align:left">Record (<code>lsize</code>)</th>
+          <th>Max kept <code>csize</code></th>
+          <th>Min saving</th>
+          <th style="text-align:left">On-disk outcome (kept vs. aborted)</th>
+        </tr>
+        <tr>
+          <td><code>4&nbsp;KB</code> (1s)</td>
+          <td><code>112&nbsp;B</code> (or <code>0&nbsp;B</code>)</td>
+          <td>&gt;97%</td>
+          <td style="text-align:left;font-family:var(--sans)">Embedded in <code>blkptr_t</code> (0s) / hole; else 1s uncompressed</td>
+        </tr>
+        <tr>
+          <td><code>8&nbsp;KB</code> (2s)</td>
+          <td><code>4&nbsp;KB</code> (1s)</td>
+          <td>50.0%</td>
+          <td style="text-align:left;font-family:var(--sans)">1 sector (<code>4&nbsp;KB</code>) if ≤4&nbsp;KB; else 2s uncompressed</td>
+        </tr>
+        <tr>
+          <td><code>16&nbsp;KB</code> (4s)</td>
+          <td><code>12&nbsp;KB</code> (3s)</td>
+          <td>25.0%</td>
+          <td style="text-align:left;font-family:var(--sans)">1–3 sectors (<code>4–12&nbsp;KB</code>); else 4s uncompressed</td>
+        </tr>
+        <tr>
+          <td><code>128&nbsp;KB</code> (32s)</td>
+          <td><code>112&nbsp;KB</code> (28s)</td>
+          <td>12.5%</td>
+          <td style="text-align:left;font-family:var(--sans)">1–28 sectors (<code>4–112&nbsp;KB</code>); else 32s uncompressed</td>
+        </tr>
+      </table>
+    </div>
+    <p>That is why large sequential datasets (<code>recordsize=1M</code>) achieve higher effective <code>compressratio</code> than 8&nbsp;KB database datasets — and why an 8&nbsp;KB PostgreSQL page that compresses to 5.9&nbsp;KB in Section 10.5 is stored uncompressed in 2 sectors unless it shrinks to ≤4&nbsp;KB.</p>
+  </div>
+</section>
+
 <section id="tuning" class="level">
-  <h2><span class="tag">10.4</span> Workload tuning &amp; operational pitfalls</h2>
+  <h2><span class="tag">10.5</span> Workload tuning &amp; operational pitfalls</h2>
   <p>Default ZFS settings (<code>recordsize=128 KB</code>, <code>compression=lz4</code>, <code>ashift=12</code>) work well for general files, but mismatching them to a database or running a pool nearly full causes severe write amplification:</p>
   <ul class="facts">
     <li><b>Match <code>recordsize</code> (or ZVOL <code>volblocksize</code>) to workload I/O:</b> updating an 8 KB PostgreSQL page inside a 128 KB record forces ZFS to read, modify, re-checksum, and CoW-write all 128 KB — <b>16× write amplification</b>. Set <code>recordsize=8K</code>/<code>16K</code> for OLTP databases, <code>64K</code> for VM images, and <code>1M</code> for sequential backups or media.</li>
     <li><b>Permanent <code>ashift</code> alignment:</b> setting <code>ashift=9</code> (512 B) on modern 4 KB drives causes permanent internal drive RMW and cannot be changed without recreating the vdev. Use <code>ashift=12</code> (4 KB) for HDDs/standard SSDs, or <code>ashift=13</code> (8 KB) when an SSD's native page size requires it.</li>
-    <li><b>Inline compression (<code>LZ4</code> / <code>ZSTD</code>):</b> Lempel–Ziv 4 (<code>LZ4</code>) is so fast that compressing records before disk write typically <i>increases</i> effective throughput while eliminating <code>recordsize</code> tail padding; Zstandard (<code>ZSTD</code>) trades extra CPU for tighter ratios on archives.</li>
+    <li><b>Inline compression (<code>LZ4</code> / <code>ZSTD</code>):</b> leave <code>LZ4</code> on for general and OLTP datasets and use <code>ZSTD</code> for large sequential archives (see Section 10.4 for sector rounding and throughput trade-offs).</li>
     <li><b>Keep ~20% free headroom:</b> above <b>~80% pool fullness</b>, ZFS's CoW allocator struggles to find contiguous free extents, causing fragmentation and sharp write-latency spikes.</li>
   </ul>
   <p class="viz-caption"><b>Choose a workload preset</b> and adjust <code>recordsize</code>, <code>ashift</code>, compression, and pool fill — or click <b>Apply recommended</b> — to compare write amplification, space efficiency, and throughput on <b>6-disk RAID-Z2</b> vs <b>3×2-way ZFS mirrors</b>.</p>
@@ -123,7 +196,7 @@
   <div class="aside">
     <p><b>Why <code>recordsize=8&nbsp;KB</code> still shows <code>3.0×</code> write amplification above (PostgreSQL on 6-disk RAID-Z2):</b> matching <code>recordsize</code> to PostgreSQL's 8 KB page drops <i>record-level</i> CoW amplification from <b>16×</b> (at 128 KB) down to <b>1.0×</b> — no untouched neighbor pages are read or rewritten. The remaining <code>3.0×</code> comes from RAID-Z2 physical allocation on 4 KB sectors (<code>ashift=12</code>):</p>
     <ul class="facts">
-      <li><b>Sector rounding &amp; parity:</b> an 8 KB page that compresses to ~5.9 KB under <code>LZ4</code> still needs <b>2 data sectors</b> (<code>8&nbsp;KB</code>), plus <b>2 RAID-Z2 parity sectors</b> (<code>P&nbsp;+&nbsp;Q</code>) = <code>4</code> sectors (<code>16&nbsp;KB</code>).</li>
+      <li><b>Sector rounding &amp; parity:</b> an 8 KB page that compresses to ~5.9 KB under <code>LZ4</code> fails the 1-sector saving threshold (Section 10.4), so ZFS stores it uncompressed in <b>2 data sectors</b> (<code>8&nbsp;KB</code>), plus <b>2 RAID-Z2 parity sectors</b> (<code>P&nbsp;+&nbsp;Q</code>) = <code>4</code> sectors (<code>16&nbsp;KB</code>).</li>
       <li><b>RAID-Z2 skip-sector padding:</b> OpenZFS rounds every RAID-Z allocation (<code>asize</code>) up to a multiple of <code>nparity&nbsp;+&nbsp;1</code> (<code>3</code> sectors for RAID-Z2) to prevent unallocatable fragments — adding <b>2 skip sectors</b>: <code>2D&nbsp;+&nbsp;2P&nbsp;+&nbsp;2&nbsp;skip&nbsp;=&nbsp;6</code> sectors (<code>24&nbsp;KB</code> raw / <code>8&nbsp;KB</code> logical = <b>3.0×</b>, 33% space efficiency). On disk, OpenZFS only materializes skip sectors as zero-filled writes when helpful for I/O aggregation; otherwise it issues 4 sector writes (<code>16&nbsp;KB</code> = <code>2.0×</code> physical disk bytes) while still consuming <code>24&nbsp;KB</code> of pool space (<a href="https://mminkus.github.io/zfs-ondiskformat/11-raidz/" target="_blank" rel="noopener">ZFS On-Disk Format, Ch. 11.4</a> · <a href="https://github.com/openzfs/zfs/blob/master/module/zfs/vdev_raidz.c" target="_blank" rel="noopener">OpenZFS <code>vdev_raidz.c</code></a>).</li>
       <li><b>Why mirrors fit 8 KB OLTP better:</b> a 2-way ZFS mirror stores the same 8 KB record in <code>2D&nbsp;+&nbsp;2M&nbsp;=&nbsp;4</code> sectors (<code>16&nbsp;KB</code> = <b>2.0×</b> raw/logical, 50% efficiency, zero skip sectors — or <code>1.0×</code> raw if <code>LZ4</code> shrinks a page to 4 KB), with much higher random IOPS. (Real CoW writes also update parent Merkle indirect blocks per TXG, which is why tiny 8 KB records add overhead on 1 MB+ sequential streams.)</li>
     </ul>

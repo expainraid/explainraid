@@ -825,7 +825,522 @@ function pipeView(el) {
   render(true);
 }
 
-// --- 10.4 Workload Tuning & Operational Pitfalls Simulator ---
+// --- 10.4 ZFS Compression: Sector Rounding & Effective Throughput Lab ---
+function compView(el) {
+  const DRIVES = [
+    { id: "hdd", label: "HDD 180 MB/s", bw: 180 },
+    { id: "sata", label: "SATA 500 MB/s", bw: 500 },
+    { id: "nvme", label: "NVMe 3.5 GB/s", bw: 3500 },
+  ];
+  const CODECS = [
+    { id: "lz4", label: "LZ4", writeMBs: 2000, readMBs: 6000, abortMBs: 3600 },
+    { id: "zstd3", label: "ZSTD-3", writeMBs: 700, readMBs: 2400, abortMBs: 1600 },
+    { id: "zstd12", label: "ZSTD-12", writeMBs: 140, readMBs: 2400, abortMBs: 1100 },
+  ];
+  const PRESETS = [
+    { id: "hole", label: "0 B (Hole)" },
+    { id: "embedded", label: "96 B (Embedded)" },
+    { id: "sub", label: "< 1 sector" },
+    { id: "multi", label: "> 1 sector" },
+    { id: "incomp", label: "Incompressible" },
+  ];
+
+  let recKB = 16;
+  let ashift = 12;
+  let csize = 9216; // 9.0 KB (> 1 sector on 16 KB / 4 KB -> rounds to 3s = 12 KB)
+  let driveId = "hdd";
+  let codecId = "lz4";
+  let pickedPreset = "multi";
+
+  const fmtBytes = b => {
+    if (b === 0) return "0 B";
+    if (b < 1024) return `${b} B`;
+    if (b % 1024 === 0) return `${b / 1024} KB`;
+    return `${(b / 1024).toFixed(1)} KB`;
+  };
+  const fmtBW = v => v >= 1000 ? `${(v / 1000).toFixed(2)} GB/s` : `${Math.round(v)} MB/s`;
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const pBtns = PRESETS.map(p =>
+    bar.append("button").text(p.label).on("click", () => {
+      const sector = 1 << ashift;
+      let lsize = recKB * 1024;
+      if (p.id === "hole") {
+        csize = 0;
+      } else if (p.id === "embedded") {
+        csize = 96;
+      } else if (p.id === "sub") {
+        csize = Math.min(lsize, Math.round(sector * 0.6)); // 2458 B @ 4K, 307 B @ 512B
+      } else if (p.id === "multi") {
+        if (lsize <= sector) {
+          recKB = 16;
+          lsize = 16384;
+          recSel.property("value", "16");
+        }
+        if (lsize === sector * 2) {
+          // e.g. 8 KB @ 4 KB: 5.0 KB (> 1 sector) rounds to 2s and demonstrates abort
+          csize = Math.round(sector * 1.25);
+        } else if (lsize >= 65536) {
+          // e.g. 128 KB @ 4 KB: 69.8 KB (17.44s) -> rounds to 18s (72 KB) with visible tail pad
+          csize = Math.round(lsize * 0.545);
+        } else {
+          csize = Math.round(lsize * 0.5625); // 9.0 KB on 16 KB -> 3s (12 KB)
+        }
+      } else {
+        csize = Math.round(lsize * 0.92); // fails 12.5% gate
+      }
+      pickedPreset = p.id;
+      syncInputs();
+      render();
+    })
+  );
+  const status = bar.append("span").attr("class", "status");
+
+  const ctl = root.append("div").attr("class", "tree-controls");
+  const makeSel = (lbl, opts, onChange) => {
+    const wrap = ctl.append("span").attr("class", "tree-lvl");
+    wrap.append("span").attr("class", "lvl-tag").text(lbl);
+    const sel = wrap.append("select").on("change", function () { onChange(this.value); syncInputs(); render(); });
+    opts.forEach(([val, txt]) => sel.append("option").attr("value", val).text(txt));
+    return sel;
+  };
+  const recSel = makeSel("recsize", [
+    [4, "4 KB"], [8, "8 KB"], [16, "16 KB"], [128, "128 KB"],
+  ], v => {
+    const oldL = recKB * 1024;
+    recKB = +v;
+    const newL = recKB * 1024;
+    if (csize > 112) csize = Math.min(newL, Math.round((csize / oldL) * newL));
+    pickedPreset = null;
+  });
+  const ashSel = makeSel("ashift", [
+    [12, "12 (4 KB)"], [9, "9 (512 B)"],
+  ], v => { ashift = +v; pickedPreset = null; });
+
+  const cWrap = ctl.append("span").attr("class", "tree-lvl");
+  cWrap.append("span").attr("class", "lvl-tag").text("csize");
+  const cIn = cWrap.append("input").attr("type", "range").attr("min", 0).attr("step", 1)
+    .style("width", "64px").on("input", function () {
+      csize = +this.value;
+      pickedPreset = null;
+      render();
+    });
+  const cOut = cWrap.append("span").style("font-weight", "600").style("min-width", "44px");
+
+  const drvSel = makeSel("drive", DRIVES.map(d => [d.id, d.label]), v => { driveId = v; });
+  const codSel = makeSel("codec", CODECS.map(c => [c.id, c.label]), v => { codecId = v; });
+
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function syncInputs() {
+    const lsize = recKB * 1024;
+    recSel.property("value", String(recKB));
+    ashSel.property("value", String(ashift));
+    drvSel.property("value", driveId);
+    codSel.property("value", codecId);
+    cIn.attr("max", lsize).property("value", String(Math.min(csize, lsize)));
+  }
+  syncInputs();
+
+  function render() {
+    const sector = 1 << ashift;
+    const lsize = recKB * 1024;
+    csize = Math.max(0, Math.min(lsize, csize));
+    const totalSec = lsize / sector;
+    const rawBudget = lsize - (lsize >> 3); // 87.5% (min 12.5% saving)
+    const maxCsize = Math.floor(rawBudget / sector) * sector;
+    const drive = DRIVES.find(d => d.id === driveId);
+    const codec = CODECS.find(c => c.id === codecId);
+
+    // Exact OpenZFS zio_write_compress() decision tree
+    let outcome, psize, allocSec, padBytes, abortReason = "";
+    if (csize === 0) {
+      outcome = "hole";
+      psize = 0; allocSec = 0; padBytes = 0;
+    } else if (csize <= 112) {
+      outcome = "embedded";
+      psize = csize; allocSec = 0; padBytes = 0;
+    } else {
+      const ceilSec = Math.ceil(csize / sector);
+      const rounded = ceilSec * sector;
+      if (rounded >= lsize) {
+        outcome = "uncompressed";
+        psize = lsize; allocSec = totalSec; padBytes = 0;
+        abortReason = `rounds up to ${fmtBytes(rounded)} (= lsize, 0 sectors saved)`;
+      } else if (csize > maxCsize) {
+        outcome = "uncompressed";
+        psize = lsize; allocSec = totalSec; padBytes = 0;
+        const pct = ((1 - rounded / lsize) * 100).toFixed(1);
+        abortReason = `saves ${pct}% < 12.5% gate (exceeds ${fmtBytes(maxCsize)} budget)`;
+      } else {
+        outcome = "compressed";
+        allocSec = ceilSec;
+        psize = rounded;
+        padBytes = psize - csize;
+      }
+    }
+
+    const activeId = pickedPreset || (
+      outcome === "hole" ? "hole"
+        : outcome === "embedded" ? "embedded"
+        : csize < sector ? "sub"
+        : outcome === "compressed" ? "multi" : "incomp"
+    );
+    pBtns.forEach((b, i) => b.classed("active", PRESETS[i].id === activeId));
+    cOut.text(fmtBytes(csize));
+
+    // Throughput model (4-thread ZIO compression pipeline vs raw sequential drive bandwidth)
+    const uncompMBs = drive.bw;
+    const effRatio = outcome === "compressed" ? lsize / psize : 1;
+    let effWrite, effRead, wTag, rTag;
+    if (outcome === "hole") {
+      effWrite = Math.min(codec.abortMBs, 4000);
+      effRead = Math.min(codec.readMBs, 6000);
+      wTag = "0 data I/O";
+      rTag = "RAM zero-fill";
+    } else if (outcome === "embedded") {
+      effWrite = codec.writeMBs;
+      effRead = codec.readMBs;
+      wTag = "inline in BP";
+      rTag = "inline in BP";
+    } else if (outcome === "uncompressed") {
+      // OpenZFS zstd_earlyabort_pass runs on records >= 128 KB (zstd_abort_size)
+      const abortRate = (codec.id === "zstd12" && lsize < 131072) ? codec.writeMBs : codec.abortMBs;
+      effWrite = Math.round(Math.min(drive.bw, abortRate));
+      effRead = drive.bw;
+      wTag = effWrite < drive.bw ? "CPU abort" : "aborted, raw";
+      rTag = "0 decode CPU";
+    } else {
+      const diskLogical = drive.bw * effRatio;
+      effWrite = Math.round(Math.min(codec.writeMBs, diskLogical));
+      effRead = Math.round(Math.min(codec.readMBs, diskLogical));
+      wTag = codec.writeMBs < diskLogical ? "CPU bound" : "I/O bound";
+      rTag = codec.readMBs < diskLogical ? "CPU decode" : "I/O bound";
+    }
+
+    svgWrap.html("");
+    const W = 780, H = 406;
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("--min-w", "660px");
+
+    // Diagonal hatch pattern for zero-padded sector tail
+    const defs = svg.append("defs");
+    const pat = defs.append("pattern").attr("id", "comp-pad-hatch")
+      .attr("width", 7).attr("height", 7).attr("patternUnits", "userSpaceOnUse")
+      .attr("patternTransform", "rotate(45)");
+    pat.append("rect").attr("width", 7).attr("height", 7).attr("fill", "#f8e4cd");
+    pat.append("line").attr("x1", 0).attr("y1", 0).attr("x2", 0).attr("y2", 7)
+      .attr("stroke", "var(--parity)").attr("stroke-width", 2.2);
+
+    // Top verdict banner
+    let banFill = "#edf7ef", banStroke = "var(--rec)", banCol = "var(--rec)", banTxt = "";
+    if (outcome === "hole") {
+      banTxt = `ALL ZEROS (0 B) → SPARSE HOLE (BP_IS_HOLE) · 0 of ${totalSec} sectors allocated · 0 data I/O`;
+    } else if (outcome === "embedded") {
+      banTxt = `≤ 112 B (${fmtBytes(csize)}) → EMBEDDED IN blkptr_t · 0 disk sectors allocated · 0 extra data I/O`;
+    } else if (outcome === "uncompressed") {
+      banFill = "#fff5eb"; banStroke = "var(--parity)"; banCol = "#a8560a";
+      const side = csize < sector ? "< 1 SECTOR" : "> 1 SECTOR";
+      banTxt = `${side} (${fmtBytes(csize)}) → ABORTED (${abortReason}) · stored uncompressed`;
+    } else {
+      const side = csize < sector ? "< 1 SECTOR" : "> 1 SECTOR";
+      banTxt = `${side} (${fmtBytes(csize)}) → ROUNDED TO ${allocSec} SECTOR${allocSec > 1 ? "S" : ""} (${fmtBytes(psize)}) · ${fmtBytes(padBytes)} zero-padded tail · ${effRatio.toFixed(2)}×`;
+    }
+    svg.append("rect").attr("x", 12).attr("y", 6).attr("width", W - 24).attr("height", 30).attr("rx", 5)
+      .attr("fill", banFill).attr("stroke", banStroke).attr("stroke-width", 1.3);
+    svg.append("text").attr("x", W / 2).attr("y", 25).attr("text-anchor", "middle")
+      .style("font", "600 11px var(--mono)").attr("fill", banCol).text(banTxt);
+
+    // --- BAND 1: SECTOR ALLOCATION MAP ---
+    const BAR_X = 154, BAR_W = 446, RIGHT_X = BAR_X + BAR_W + 12;
+    const ROW_A_Y = 64, ROW_B_Y = 124, ROW_H = 32;
+
+    // Sector boundary ticks above Row A
+    let tickIdx = [];
+    if (totalSec <= 8) {
+      for (let i = 0; i <= totalSec; i++) tickIdx.push(i);
+    } else {
+      tickIdx = [0];
+      if (1 / totalSec >= 0.09) tickIdx.push(1);
+      tickIdx.push(Math.round(totalSec / 2), totalSec);
+    }
+    tickIdx.forEach(i => {
+      const tx = BAR_X + (i / totalSec) * BAR_W;
+      const lbl = i === 0 ? "0" : (i === 1 && totalSec <= 4 ? `1s (${fmtBytes(sector)})` : `${i}s`);
+      svg.append("text").attr("x", tx).attr("y", 56)
+        .attr("text-anchor", i === 0 ? "start" : i === totalSec ? "end" : "middle")
+        .style("font", "10px var(--mono)").attr("fill", "var(--muted)").text(lbl);
+      svg.append("line").attr("x1", tx).attr("x2", tx).attr("y1", 59).attr("y2", ROW_A_Y)
+        .attr("stroke", "#cfcdc5");
+    });
+
+    // Row A: Logical record (lsize)
+    svg.append("text").attr("x", 12).attr("y", ROW_A_Y + 13)
+      .style("font", "600 12px var(--sans)").attr("fill", "var(--ink)").text("Logical record");
+    svg.append("text").attr("x", 12).attr("y", ROW_A_Y + 28)
+      .style("font", "10.5px var(--mono)").attr("fill", "var(--muted)").text(`lsize = ${fmtBytes(lsize)} (${totalSec}s)`);
+
+    if (totalSec <= 16) {
+      const sw = BAR_W / totalSec;
+      for (let i = 0; i < totalSec; i++) {
+        svg.append("rect").attr("x", BAR_X + i * sw + 1).attr("y", ROW_A_Y)
+          .attr("width", Math.max(2, sw - 2)).attr("height", ROW_H).attr("rx", 3)
+          .attr("fill", "#6c8ec0");
+        if (sw >= 44) {
+          svg.append("text").attr("x", BAR_X + i * sw + sw / 2).attr("y", ROW_A_Y + 20)
+            .attr("text-anchor", "middle").style("font", "600 10px var(--mono)").attr("fill", "#fff")
+            .text(`S${i}`);
+        }
+      }
+    } else {
+      svg.append("rect").attr("x", BAR_X).attr("y", ROW_A_Y).attr("width", BAR_W).attr("height", ROW_H).attr("rx", 3)
+        .attr("fill", "#6c8ec0");
+      const step = totalSec <= 32 ? 1 : Math.ceil(totalSec / 32);
+      for (let i = step; i < totalSec; i += step) {
+        const lx = BAR_X + (i / totalSec) * BAR_W;
+        svg.append("line").attr("x1", lx).attr("x2", lx).attr("y1", ROW_A_Y).attr("y2", ROW_A_Y + ROW_H)
+          .attr("stroke", "rgba(255,255,255,0.4)");
+      }
+      svg.append("text").attr("x", BAR_X + BAR_W / 2).attr("y", ROW_A_Y + 20).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", "#fff")
+        .text(`${totalSec} × ${fmtBytes(sector)} logical sectors`);
+    }
+    svg.append("text").attr("x", RIGHT_X).attr("y", ROW_A_Y + 13)
+      .style("font", "600 11px var(--mono)").attr("fill", "var(--ink)").text(`${fmtBytes(lsize)} logical`);
+    svg.append("text").attr("x", RIGHT_X).attr("y", ROW_A_Y + 28)
+      .style("font", "10px var(--mono)").attr("fill", "var(--muted)").text(`${totalSec} × ${fmtBytes(sector)} sectors`);
+
+    // Row B: On-disk physical allocation (psize)
+    svg.append("text").attr("x", 12).attr("y", ROW_B_Y + 13)
+      .style("font", "600 12px var(--sans)").attr("fill", "var(--ink)").text("On-disk sectors");
+    svg.append("text").attr("x", 12).attr("y", ROW_B_Y + 28)
+      .style("font", "10.5px var(--mono)").attr("fill", "var(--muted)")
+      .text(outcome === "embedded" ? "0s (in blkptr_t)" : `psize = ${fmtBytes(psize)} (${allocSec}s)`);
+
+    if (outcome === "hole") {
+      svg.append("rect").attr("x", BAR_X).attr("y", ROW_B_Y).attr("width", BAR_W).attr("height", ROW_H).attr("rx", 3)
+        .attr("fill", "#edf7ef").attr("stroke", "var(--rec)").attr("stroke-dasharray", "5 3");
+      svg.append("text").attr("x", BAR_X + BAR_W / 2).attr("y", ROW_B_Y + 20).attr("text-anchor", "middle")
+        .style("font", "600 11px var(--mono)").attr("fill", "var(--rec)")
+        .text(`0 sectors allocated — all ${totalSec} sectors saved (sparse hole)`);
+    } else if (outcome === "embedded") {
+      svg.append("rect").attr("x", BAR_X).attr("y", ROW_B_Y).attr("width", BAR_W).attr("height", ROW_H).attr("rx", 3)
+        .attr("fill", "#f5f0fa").attr("stroke", "var(--q)").attr("stroke-dasharray", "5 3");
+      svg.append("rect").attr("x", BAR_X + 10).attr("y", ROW_B_Y + 5).attr("width", BAR_W - 20).attr("height", 22).attr("rx", 4)
+        .attr("fill", "#fff").attr("stroke", "var(--q)").attr("stroke-width", 1.2);
+      svg.append("text").attr("x", BAR_X + BAR_W / 2).attr("y", ROW_B_Y + 20).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", "var(--q)")
+        .text(`blkptr_t (128 B): ${csize} B / 112 B payload inline · 0 disk sectors`);
+    } else if (outcome === "uncompressed") {
+      svg.append("rect").attr("x", BAR_X).attr("y", ROW_B_Y).attr("width", BAR_W).attr("height", ROW_H).attr("rx", 3)
+        .attr("fill", "var(--mirror)");
+      if (totalSec <= 32) {
+        for (let i = 1; i < totalSec; i++) {
+          const lx = BAR_X + (i / totalSec) * BAR_W;
+          svg.append("line").attr("x1", lx).attr("x2", lx).attr("y1", ROW_B_Y).attr("y2", ROW_B_Y + ROW_H)
+            .attr("stroke", "rgba(255,255,255,0.35)");
+        }
+      }
+      svg.append("text").attr("x", BAR_X + BAR_W / 2).attr("y", ROW_B_Y + 20).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", "#fff")
+        .text(`Stored uncompressed (${fmtBytes(lsize)}) — 0 decode CPU on read`);
+    } else {
+      const cW = Math.max(3, (csize / lsize) * BAR_W);
+      const pW = (psize / lsize) * BAR_W;
+      const savedW = BAR_W - pW;
+      // Compressed payload (blue)
+      svg.append("rect").attr("x", BAR_X).attr("y", ROW_B_Y).attr("width", cW).attr("height", ROW_H).attr("rx", 2)
+        .attr("fill", "var(--data)");
+      // Zero-padded tail (orange hatch)
+      if (pW - cW > 1) {
+        svg.append("rect").attr("x", BAR_X + cW).attr("y", ROW_B_Y).attr("width", pW - cW).attr("height", ROW_H)
+          .attr("fill", "url(#comp-pad-hatch)").attr("stroke", "var(--parity)").attr("stroke-width", 1);
+      }
+      // Saved sectors (dashed green)
+      if (savedW > 3) {
+        svg.append("rect").attr("x", BAR_X + pW + 2).attr("y", ROW_B_Y).attr("width", savedW - 2).attr("height", ROW_H).attr("rx", 3)
+          .attr("fill", "#edf7ef").attr("stroke", "var(--rec)").attr("stroke-dasharray", "4 3");
+        if (savedW >= 78) {
+          svg.append("text").attr("x", BAR_X + pW + savedW / 2 + 1).attr("y", ROW_B_Y + 20).attr("text-anchor", "middle")
+            .style("font", "600 10px var(--mono)").attr("fill", "var(--rec)")
+            .text(`SAVED ${fmtBytes(lsize - psize)}`);
+        }
+      }
+      // Crisp sector dividers over allocated region
+      if (totalSec <= 32) {
+        for (let i = 1; i <= allocSec; i++) {
+          const lx = BAR_X + (i / totalSec) * BAR_W;
+          svg.append("line").attr("x1", lx).attr("x2", lx).attr("y1", ROW_B_Y).attr("y2", ROW_B_Y + ROW_H)
+            .attr("stroke", i === allocSec ? "var(--ink)" : "rgba(255,255,255,0.65)")
+            .attr("stroke-width", i === allocSec ? 1.5 : 1);
+        }
+      }
+    }
+
+    // Right-hand summary for Row B
+    const rBCol = outcome === "uncompressed" ? "#a8560a" : (outcome === "embedded" ? "var(--q)" : "var(--rec)");
+    const rBMain = outcome === "hole" ? "0 B (∞ ratio)"
+      : outcome === "embedded" ? `${csize} B inline`
+      : outcome === "uncompressed" ? `${fmtBytes(lsize)} (1.00×)`
+      : `${fmtBytes(psize)} (${effRatio.toFixed(2)}×)`;
+    const rBSub = outcome === "hole" ? `saved ${totalSec}/${totalSec}s`
+      : outcome === "embedded" ? `saved ${totalSec}/${totalSec}s`
+      : outcome === "uncompressed" ? "aborted · compress=off"
+      : `${allocSec}/${totalSec}s · ${fmtBytes(padBytes)} pad`;
+    svg.append("text").attr("x", RIGHT_X).attr("y", ROW_B_Y + 13)
+      .style("font", "600 11px var(--mono)").attr("fill", rBCol).text(rBMain);
+    svg.append("text").attr("x", RIGHT_X).attr("y", ROW_B_Y + 28)
+      .style("font", "10px var(--mono)").attr("fill", "var(--muted)").text(rBSub);
+
+    // Budget gate line spanning Row A -> Row B (drawn on top with opaque label pill in middle lane)
+    if (maxCsize > 0) {
+      const bx = BAR_X + (maxCsize / lsize) * BAR_W;
+      svg.append("line").attr("x1", bx).attr("x2", bx).attr("y1", ROW_A_Y - 2).attr("y2", ROW_B_Y + ROW_H + 2)
+        .attr("stroke", "#a8560a").attr("stroke-width", 1.5).attr("stroke-dasharray", "4 3");
+      const bLbl = `max kept budget: ${fmtBytes(maxCsize)}`;
+      const lblW = bLbl.length * 6.3 + 10;
+      const lx = Math.max(BAR_X, Math.min(BAR_X + BAR_W - lblW, bx - lblW / 2));
+      svg.append("rect").attr("x", lx).attr("y", ROW_A_Y + ROW_H + 6).attr("width", lblW).attr("height", 16).attr("rx", 3)
+        .attr("fill", "#fff5eb").attr("stroke", "#e3b788");
+      svg.append("text").attr("x", lx + lblW / 2).attr("y", ROW_A_Y + ROW_H + 17.5).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "#a8560a").text(bLbl);
+    } else {
+      svg.append("text").attr("x", BAR_X + BAR_W / 2).attr("y", ROW_A_Y + ROW_H + 17.5).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "#a8560a")
+        .text("1-sector record → only 0 B (hole) or ≤ 112 B (embedded BP) saves disk space");
+    }
+
+    // Legend row under Band 1
+    const legY = 178;
+    const legItems = [
+      { x: 12, type: "solid", col: "var(--data)", lbl: "Compressed payload" },
+      { x: 174, type: "hatch", col: "var(--parity)", lbl: "Zero-padded tail" },
+      { x: 326, type: "dashbox", col: "var(--rec)", lbl: "Saved sectors" },
+      { x: 462, type: "dashline", col: "#a8560a", lbl: "Max kept budget (≥12.5% & ≥1s)" },
+    ];
+    legItems.forEach(it => {
+      if (it.type === "solid") {
+        svg.append("rect").attr("x", it.x).attr("y", legY - 9).attr("width", 11).attr("height", 11).attr("rx", 2).attr("fill", it.col);
+      } else if (it.type === "hatch") {
+        svg.append("rect").attr("x", it.x).attr("y", legY - 9).attr("width", 11).attr("height", 11).attr("rx", 2)
+          .attr("fill", "url(#comp-pad-hatch)").attr("stroke", it.col);
+      } else if (it.type === "dashbox") {
+        svg.append("rect").attr("x", it.x).attr("y", legY - 9).attr("width", 11).attr("height", 11).attr("rx", 2)
+          .attr("fill", "#edf7ef").attr("stroke", it.col).attr("stroke-dasharray", "3 2");
+      } else {
+        svg.append("line").attr("x1", it.x + 5).attr("x2", it.x + 5).attr("y1", legY - 10).attr("y2", legY + 3)
+          .attr("stroke", it.col).attr("stroke-width", 1.8).attr("stroke-dasharray", "3 2");
+      }
+      svg.append("text").attr("x", it.x + 17).attr("y", legY).style("font", "10.5px var(--mono)").attr("fill", "var(--muted)").text(it.lbl);
+    });
+
+    // Divider
+    svg.append("line").attr("x1", 12).attr("x2", W - 12).attr("y1", 198).attr("y2", 198).attr("stroke", "#e6e4dd");
+
+    // --- BAND 2: EFFECTIVE THROUGHPUT & COMPRESSED ARC ---
+    svg.append("text").attr("x", 12).attr("y", 218)
+      .style("font", "600 11.5px var(--mono)").attr("fill", "var(--ink)").text("EFFECTIVE THROUGHPUT");
+    svg.append("text").attr("x", W - 12).attr("y", 218).attr("text-anchor", "end")
+      .style("font", "10.5px var(--mono)").attr("fill", "var(--muted)")
+      .text(`${drive.label} · ${codec.label} (${fmtBW(codec.writeMBs)} enc / ${fmtBW(codec.readMBs)} dec, 4-thread ZIO)`);
+
+    const T_BAR_X = 154, T_BAR_W = 350, T_VAL_X = T_BAR_X + T_BAR_W + 12;
+    const maxMBs = Math.max(uncompMBs * 1.4, effWrite, effRead) * 1.05;
+    const refX = T_BAR_X + (uncompMBs / maxMBs) * T_BAR_W;
+
+    // 1x disk reference line
+    svg.append("text").attr("x", Math.max(T_BAR_X + 26, Math.min(T_BAR_X + T_BAR_W - 26, refX))).attr("y", 240)
+      .attr("text-anchor", "middle").style("font", "10px var(--mono)").attr("fill", "var(--muted)")
+      .text(`1× disk (${fmtBW(uncompMBs)})`);
+    svg.append("line").attr("x1", refX).attr("x2", refX).attr("y1", 245).attr("y2", 346)
+      .attr("stroke", "#b9b7ae").attr("stroke-dasharray", "3 3");
+
+    const tRows = [
+      {
+        lbl: "Uncompressed", val: uncompMBs, col: "var(--mirror)",
+        txt: `${fmtBW(uncompMBs)}  (1.00× raw disk)`,
+      },
+      {
+        lbl: "Compressed write", val: effWrite,
+        col: effWrite > uncompMBs * 1.02 ? "var(--rec)" : effWrite < uncompMBs * 0.98 ? "var(--parity)" : "var(--data)",
+        txt: `${fmtBW(effWrite)}  (${(effWrite / uncompMBs).toFixed(2)}× · ${wTag})`,
+      },
+      {
+        lbl: "Compressed read", val: effRead,
+        col: effRead > uncompMBs * 1.02 ? "var(--rec)" : "var(--data)",
+        txt: `${fmtBW(effRead)}  (${(effRead / uncompMBs).toFixed(2)}× · ${rTag})`,
+      },
+    ];
+
+    tRows.forEach((r, idx) => {
+      const ry = 250 + idx * 33;
+      svg.append("text").attr("x", 12).attr("y", ry + 15)
+        .style("font", "600 11.5px var(--sans)").attr("fill", "var(--ink)").text(r.lbl);
+      svg.append("rect").attr("x", T_BAR_X).attr("y", ry).attr("width", T_BAR_W).attr("height", 21).attr("rx", 3)
+        .attr("fill", "#ecebe5");
+      const wPx = Math.max(4, Math.min(T_BAR_W, (r.val / maxMBs) * T_BAR_W));
+      svg.append("rect").attr("x", T_BAR_X).attr("y", ry).attr("width", wPx).attr("height", 21).attr("rx", 3)
+        .attr("fill", r.col);
+      svg.append("text").attr("x", T_VAL_X).attr("y", ry + 14.5)
+        .style("font", "600 10.5px var(--mono)")
+        .attr("fill", r.col === "var(--rec)" ? "var(--rec)" : r.col === "var(--parity)" ? "#a8560a" : "var(--ink)")
+        .text(r.txt);
+    });
+
+    // Bottom Compressed ARC strip
+    const arcTxt = outcome === "hole"
+      ? "COMPRESSED ARC (RAM): sparse holes take 0 data bytes in ARC — reads synthesize zeros directly in RAM."
+      : outcome === "embedded"
+      ? `COMPRESSED ARC (RAM): ${csize} B payload lives inside parent metadata blkptr_t — no separate data buffer in ARC.`
+      : outcome === "uncompressed"
+      ? "COMPRESSED ARC (RAM): block stored uncompressed (1.00×) — 32 GB RAM ARC caches 32 GB logical data."
+      : `COMPRESSED ARC (RAM): blocks stay compressed in RAM — 32 GB ARC caches ~${(32 * effRatio).toFixed(1)} GB logical data (${effRatio.toFixed(2)}×).`;
+    svg.append("rect").attr("x", 12).attr("y", 362).attr("width", W - 24).attr("height", 30).attr("rx", 5)
+      .attr("fill", "#f4f7fb").attr("stroke", "#c6d7ee");
+    svg.append("text").attr("x", W / 2).attr("y", 381).attr("text-anchor", "middle")
+      .style("font", "600 10.5px var(--mono)").attr("fill", "#2c548a").text(arcTxt);
+
+    // Status + diagnostic bullets
+    if (outcome === "hole" || outcome === "embedded") {
+      status.attr("class", "status ok").text(outcome === "hole" ? "0s · Sparse hole" : `0s · Inline (${csize} B)`);
+    } else if (outcome === "uncompressed") {
+      status.attr("class", "status warn").text("Aborted · raw (1.00×)");
+    } else {
+      status.attr("class", "status ok").text(`Kept · ${allocSec}/${totalSec}s (${effRatio.toFixed(2)}×)`);
+    }
+
+    const lines = [];
+    if (outcome === "hole") {
+      lines.push(`• < 1 SECTOR (0 B): OpenZFS detects all-zero blocks before invoking the codec and records a sparse hole in blkptr_t — 0 sectors allocated on disk and 0 data I/O.`);
+    } else if (outcome === "embedded") {
+      lines.push(`• < 1 SECTOR (${csize} B ≤ 112 B): OpenZFS embedded_data stores the compressed bytes directly inside the 128-byte parent block pointer — 0 disk sectors allocated, 0 extra data I/O on read or write.`);
+    } else if (outcome === "compressed" && csize < sector) {
+      lines.push(`• < 1 SECTOR (${fmtBytes(csize)} < ${fmtBytes(sector)}): cannot allocate a partial sector, so ZFS rounds psize up to 1 full sector (${fmtBytes(sector)}) and zero-fills the ${fmtBytes(padBytes)} tail. Because lsize = ${fmtBytes(lsize)} (${totalSec}s), this saves ${totalSec - 1} whole sector${totalSec - 1 > 1 ? "s" : ""} (${effRatio.toFixed(2)}×).`);
+    } else if (outcome === "compressed") {
+      lines.push(`• > 1 SECTOR (${fmtBytes(csize)} = ${(csize / sector).toFixed(2)} sectors): ZFS rounds up to ${allocSec} whole sectors (${fmtBytes(psize)}) and zero-pads ${fmtBytes(padBytes)} at the end of sector ${allocSec}. Effective compressratio = ${fmtBytes(lsize)} / ${fmtBytes(psize)} = ${effRatio.toFixed(2)}× (counting tail padding).`);
+    } else {
+      lines.push(`• ABORTED (${fmtBytes(csize)}): ${abortReason}. OpenZFS frees the compressed buffer and writes the original ${fmtBytes(lsize)} uncompressed (compress=off) so future reads pay zero decompression CPU.`);
+    }
+
+    if (outcome === "compressed") {
+      const pctCut = Math.round((1 - psize / lsize) * 100);
+      if (effWrite > uncompMBs) {
+        lines.push(`• THROUGHPUT GAIN: physical disk I/O drops by ${pctCut}%, while ${codec.label} (${fmtBW(codec.writeMBs)} enc) easily outruns ${drive.label} — effective write speed climbs from ${fmtBW(uncompMBs)} to ${fmtBW(effWrite)} (${(effWrite / uncompMBs).toFixed(2)}×).`);
+      } else {
+        lines.push(`• CPU BOTTLENECK: physical I/O drops by ${pctCut}%, but ${codec.label} write speed (${fmtBW(codec.writeMBs)}) caps writes below ${drive.label} (${fmtBW(effWrite)} vs ${fmtBW(uncompMBs)}). Reads still decode at ${fmtBW(effRead)} (${(effRead / uncompMBs).toFixed(2)}×).`);
+      }
+    } else if (outcome === "uncompressed") {
+      lines.push(`• THROUGHPUT IMPACT: writes stay at full ${fmtBytes(lsize)} (${fmtBW(effWrite)}); ${codec.id === "lz4" ? "LZ4 early-abort bails out quickly on incompressible data" : codec.id === "zstd12" && lsize < 131072 ? "ZSTD-12 skips early-abort below 128 KB (zstd_abort_size), burning write CPU before aborting" : "ZSTD early-abort limits wasted CPU on ≥128 KB records"}. Reads run at full raw disk speed (${fmtBW(effRead)}).`);
+    } else {
+      lines.push(`• THROUGHPUT IMPACT: skipping physical data writes removes the disk bottleneck entirely — throughput is bounded only by CPU and parent metadata commits.`);
+    }
+    explain.text(lines.join("\n"));
+  }
+  render();
+}
+
+// --- 10.5 Workload Tuning & Operational Pitfalls Simulator ---
 function tuneView(el) {
   const WORKLOADS = [
     {
@@ -1151,4 +1666,5 @@ function tuneView(el) {
 topoView(document.getElementById("topo-viz"));
 merkleView(document.getElementById("merkle-viz"));
 pipeView(document.getElementById("pipe-viz"));
+compView(document.getElementById("comp-viz"));
 tuneView(document.getElementById("tune-viz"));
