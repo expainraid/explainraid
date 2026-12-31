@@ -12,7 +12,7 @@
 <header class="top">
   <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <b>Ch 9</b> · <a href="chapter10.html">Ch 10</a> · <a href="glossary.html">Glossary</a></span></span>
   <nav>
-    <a href="#why-zfs">Why ZFS</a><a href="#mapping">RAID → ZFS</a><a href="#raidz">RAID 5 vs RAID-Z</a><a href="#tradeoffs">Strengths &amp; Limits</a>
+    <a href="#why-zfs">Why ZFS</a><a href="#mapping">RAID → ZFS</a><a href="#mirror">RAID 1 vs Mirror</a><a href="#raidz">RAID 5 vs RAID-Z</a><a href="#tradeoffs">Strengths &amp; Limits</a>
   </nav>
 </header>
 
@@ -53,8 +53,24 @@
   </div>
 </section>
 
+<section id="mirror" class="level">
+  <h2><span class="tag">9.3</span> RAID 1 vs ZFS mirror</h2>
+  <p>On paper, a 2-disk classic <b>RAID 1</b> and a 2-disk <b>ZFS <code>mirror</code> vdev</b> look identical: <b>50% usable capacity</b>, <b>1-disk fault tolerance</b>, <b>zero read-modify-write penalty</b> (both write straight to both disks), and <b>~2× random read IOPS</b>. Because neither computes parity, you might expect writes to behave the same — yet unifying the filesystem and allocator changes four critical details:</p>
+  <ul class="facts">
+    <li><b>In-place overwrite (split-mirror risk) vs CoW atomic commit:</b> classic RAID 1 overwrites the existing LBA sectors in place on both disks. A power cut after disk 0 lands and before disk 1 finishes leaves the two mirrors silently disagreeing (old vs new bytes). ZFS writes each modified record into <b>fresh free space</b> on both disks and flips the root pointer atomically in a Transaction Group (<code>TXG</code>) — an interrupted write leaves the prior live data intact on both disks.</li>
+    <li><b>Flat 4 KB blocks vs filesystem records (<code>recordsize</code>) &amp; inline <code>LZ4</code> compression:</b> ext4/XFS on RAID 1 allocates independent 4 KB blocks, so a 129 KB write simply takes <code>33 × 4 KB</code> sectors per disk (49% efficiency). ZFS allocates files in <b>filesystem records</b> (the unit it checksums and compresses at once, from 4 KB up to <code>recordsize</code>, default <code>128 KB</code>): crossing 128 KB forces a second 128 KB logical record (<code>lsize = 128 KB</code>) padded with 127 KB of zeros — which would double raw space to <code>64</code> sectors/disk (25% efficiency) if compression were off, but with default <code>LZ4</code> compression shrinks back to one 4 KB physical sector (<code>psize = 4 KB</code>, matching RAID 1's <code>33</code> sectors/disk while beating RAID 1 whenever user data itself is compressible).</li>
+    <li><b>Silent bit-rot coin flip vs self-healing reads:</b> in classic RAID 1, if one disk silently flips a bit, a mismatch cannot tell which copy is right (Chapter 6.3). A ZFS mirror verifies every read against its parent Merkle checksum; if disk 0 fails the hash, ZFS reads disk 1, confirms its hash, returns good data, and immediately overwrites the bad sector on disk 0.</li>
+    <li><b>Full-disk rebuild vs allocated-only resilver &amp; flexible topology:</b> replacing a disk in RAID 1 copies every sector including empty space; a ZFS mirror resilvers only live allocated blocks. Better still, unlike rigid RAID-Z vdevs, you can attach/detach a 3rd mirror disk live (<code>zpool attach</code> / <code>detach</code>) and even remove an entire mirror vdev from a pool (<code>zpool remove</code>).</li>
+  </ul>
+  <p class="viz-caption"><b>Pick a write size (4 KB, 16 KB, 128 KB, or 129 KB)</b> and toggle <b>ZFS compression (OFF / ON)</b> on 2 disks (4 KB sectors) to compare physical sector writes, crash safety, and space efficiency on RAID 1 vs a ZFS mirror vdev.</p>
+  <div class="viz" id="mirror-viz"></div>
+  <div class="aside">
+    <p><b>Why ZFS mirrors are the default choice for small random I/O:</b> unlike RAID-Z (Section 9.4), a ZFS mirror has <b>no small-record parity cliff</b> — a 4 KB write stays at the same 50% raw efficiency as a 128 KB write (1 sector per disk), incurs zero parity math, and each mirror vdev adds full random write IOPS plus 2× random read IOPS across the pool.</p>
+  </div>
+</section>
+
 <section id="raidz" class="level">
-  <h2><span class="tag">9.3</span> Fixed-width RAID 5 vs Variable-width RAID-Z</h2>
+  <h2><span class="tag">9.4</span> Fixed-width RAID 5 vs Variable-width RAID-Z</h2>
   <p>Classic RAID 5 slices every disk into <b>fixed-size chunks</b> (e.g. 64 KB) arranged into fixed-width stripes. Updating 4 KB inside an existing stripe forces a 4-I/O Read-Modify-Write (RMW) and opens the write hole.</p>
   <p><b>RAID-Z</b> abandons fixed stripe widths. Instead of fixed chunks, ZFS stores files as variable-sized <b>filesystem records</b> — the logical unit ZFS allocates, checksums, and compresses at once, ranging from one 4 KB disk sector up to the dataset's <code>recordsize</code> (default <code>128 KB</code>; larger writes are split into multiple records). Because each record is allocated fresh in free space, <b>every filesystem record is written as its own variable-width full stripe</b> (spanning from <code>1 + p</code> disks up to all <code>n</code> disks depending on the record's physical size) — in <code>raidz1</code>, laying out 4 KB data sectors (standard <code>ashift=12</code>) across the disks plus one 4 KB parity sector for every <code>n − 1</code> data sectors (or fraction thereof) — giving zero reads, zero RMW, and zero write hole. That elegance introduces two subtle trade-offs developers must know:</p>
   <ul class="facts">
@@ -74,7 +90,7 @@
 </section>
 
 <section id="tradeoffs" class="level">
-  <h2><span class="tag">9.4</span> ZFS strengths, weaknesses &amp; when classic RAID still wins</h2>
+  <h2><span class="tag">9.5</span> ZFS strengths, weaknesses &amp; when classic RAID still wins</h2>
   <p>ZFS is not a drop-in upgrade in every environment. Its unified CoW design brings major integrity and operational wins, paired with real resource and flexibility costs:</p>
   <ul class="facts">
     <li><b>Where ZFS wins:</b> zero write hole without BBU hardware, end-to-end self-healing checksums, allocated-only resilvering, instant zero-cost CoW snapshots and incremental replication, and inline LZ4/ZSTD compression.</li>

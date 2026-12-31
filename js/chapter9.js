@@ -240,7 +240,235 @@ function conceptMapView(el) {
   render();
 }
 
-// --- 9.3 Fixed-width RAID 5 vs Variable-width RAID-Z1 ---
+// --- 9.3 RAID 1 vs ZFS mirror ---
+function mirrorView(el) {
+  let writeKB = 16; // 4 | 16 | 128 | 129
+  let compress = false; // false = OFF, true = ON (LZ4)
+  const sizes = [4, 16, 128, 129];
+
+  const root = d3.select(el);
+  const bar = root.append("div").attr("class", "toolbar");
+  const btns = sizes.map(sz => bar.append("button").text(`${sz} KB write`).on("click", () => { writeKB = sz; render(true); }));
+  const status = bar.append("span").attr("class", "status");
+
+  const ctl = root.append("div").attr("class", "tree-controls");
+  ctl.append("span").attr("class", "lvl-tag").text("ZFS compression:");
+  const cOffBtn = ctl.append("button").attr("class", "mini-btn").text("OFF").on("click", () => { compress = false; render(true); });
+  const cOnBtn = ctl.append("button").attr("class", "mini-btn").text("ON (LZ4)").on("click", () => { compress = true; render(true); });
+  const bpInfo = ctl.append("span").attr("class", "lvl-count");
+
+  const svgWrap = root.append("div").attr("class", "svg-scroll");
+  const explain = root.append("div").attr("class", "explain");
+
+  function render(animate) {
+    btns.forEach((b, i) => b.classed("active", sizes[i] === writeKB));
+    cOffBtn.classed("active", !compress);
+    cOnBtn.classed("active", compress);
+    svgWrap.html("");
+
+    // 2 disks, 4 KB physical sectors (ashift=12). STEP_MS = 100 ms per 4 KB sector so 64 tiles completes in 6.4s.
+    const n = 2, STEP_MS = 100;
+    const r1Blks = Math.ceil(writeKB / 4); // 1, 4, 32, 33
+    const r1Eff = Math.round((writeKB / (r1Blks * 4 * 2)) * 100); // 50, 50, 50, 49
+    const r1 = {
+      blks: r1Blks,
+      eff: `${r1Eff}%`,
+      labels: [`D: ${r1Blks}×4K W`, `M: ${r1Blks}×4K W`],
+    };
+
+    const zm = writeKB === 4
+      ? { blks: 1, eff: "50% (1D+1M)", bp: "lsize = 4 KB → psize = 4 KB (min 1 sector)",
+          labels: ["D: 1×4K CoW", "M: 1×4K CoW"] }
+      : writeKB === 16
+        ? { blks: 4, eff: "50% (4D+4M)",
+            bp: compress ? "lsize = 16 KB → psize = 16 KB (incompressible data)" : "lsize = 16 KB → psize = 16 KB (1 record)",
+            labels: ["D: 4×4K CoW", "M: 4×4K CoW"] }
+        : writeKB === 128
+          ? { blks: 32, eff: "50% (32D+32M)",
+              bp: compress ? "lsize = 128 KB → psize = 128 KB (incompressible data)" : "lsize = 128 KB → psize = 128 KB (1 record)",
+              labels: ["D: 32×4K CoW", "M: 32×4K CoW"] }
+          : !compress
+            ? { blks: 64, eff: "25% (64D+64M)",
+                bp: "Rec 0: lsize 128K → psize 128K · Rec 1: lsize 128K → psize 128K",
+                padFrom: 33, // tile 0..31 = Rec 0; tile 32 = 1 KB live in Rec 1; tiles 33..63 = 127 KB zero-pad (faded)
+                labels: ["D: 33 live + 31 pad", "M: 33 live + 31 pad"] }
+            : { blks: 33, eff: "49% (33D+33M)",
+                bp: "Rec 0: 128K → 128K · Rec 1: lsize 128K → psize 4K (zeros collapsed)",
+                labels: ["D: 32+1×4K CoW", "M: 32+1×4K CoW"] };
+
+    bpInfo.text(zm.bp);
+
+    const zmHasSplit = writeKB === 129;
+    const W = 680, cw = 224, gap = 36, x0 = (W - (n * cw + (n - 1) * gap)) / 2;
+    const COLS = 8, PAD_X = 10, TG = 3, TH = 12, REC_GAP = 8;
+    const TW = (cw - 2 * PAD_X - (COLS - 1) * TG) / COLS;
+    const cardH = (blks, hasSplit = false) => {
+      const rows = Math.max(1, Math.ceil(blks / COLS));
+      return 30 + rows * TH + (rows - 1) * TG + (hasSplit ? REC_GAP : 0) + 8;
+    };
+    const r1Bh = cardH(r1.blks);
+    const zmBh = cardH(zm.blks, zmHasSplit);
+    const r1BusY = 36, r1DiskY = 62;
+    const y2Hdr = r1DiskY + r1Bh + 36, zmBusY = y2Hdr + 19, zmDiskY = zmBusY + 26;
+    const H = zmDiskY + zmBh + 34;
+
+    const svg = svgWrap.append("svg").attr("viewBox", `0 0 ${W} ${H}`).style("max-width", W * 1.15 + "px");
+
+    const pulseArrows = (x, yFrom, yTo, col, count) => {
+      const totalMs = count * STEP_MS;
+      const link = svg.append("line").attr("x1", x).attr("x2", x).attr("y1", yFrom).attr("y2", yTo)
+        .attr("stroke", col).attr("stroke-width", 2).attr("opacity", 0);
+      link.transition().duration(40).attr("opacity", 0.85)
+        .transition().delay(Math.max(40, totalMs - 50)).duration(120).attr("opacity", 0.16);
+
+      const arrows = count <= 8 ? count : Math.ceil(count / 2);
+      const aStep = totalMs / arrows;
+      for (let k = 0; k < arrows; k++) {
+        const tri = svg.append("path").attr("d", "M-4,-4.5 L4,-4.5 L0,2 Z")
+          .attr("fill", col).attr("transform", `translate(${x},${yFrom})`).attr("opacity", 0);
+        tri.transition().delay(k * aStep).duration(20).attr("opacity", 1)
+          .transition().duration(Math.max(80, aStep - 25)).ease(d3.easeLinear)
+          .attr("transform", `translate(${x},${yTo})`)
+          .transition().duration(20).attr("opacity", 0);
+      }
+    };
+
+    const drawTiles = (x, y, count, fillCol, animateFlag, padFrom = Infinity, hasSplit = false) => {
+      const topY = y + 30;
+      for (let k = 0; k < count; k++) {
+        const r = Math.floor(k / COLS), c = k % COLS;
+        const tx = x + PAD_X + c * (TW + TG);
+        const ty = topY + r * (TH + TG) + (hasSplit && r >= 4 ? REC_GAP : 0);
+        const isPad = k >= padFrom;
+        const tile = svg.append("rect").attr("x", tx).attr("y", ty)
+          .attr("width", animateFlag ? 0 : TW).attr("height", TH).attr("rx", 2)
+          .attr("fill", fillCol).attr("opacity", isPad ? 0.25 : 1);
+        if (animateFlag) {
+          tile.transition().delay(k * STEP_MS).duration(STEP_MS * 0.9).ease(d3.easeLinear)
+            .attr("width", TW);
+        }
+      }
+    };
+
+    const r1Dur = r1.blks * STEP_MS;
+    const zmDur = zm.blks * STEP_MS;
+    const r1Tot = (r1Dur / 1000).toFixed(1);
+    const zmTot = (zmDur / 1000).toFixed(1);
+
+    // --- Panel 1: Classic RAID 1 ---
+    svg.append("text").attr("x", 24).attr("y", 17).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
+      .text("RAID 1 (block-layer mirror — overwrite in place)");
+    const r1Badge = svg.append("text").attr("x", W - 24).attr("y", 17).attr("text-anchor", "end")
+      .style("font", "600 11px var(--mono)").attr("fill", "var(--parity)")
+      .text(`2W (0R) · ${r1.eff} · SPLIT RISK`);
+
+    svg.append("line").attr("x1", x0 + cw / 2).attr("x2", x0 + cw + gap + cw / 2).attr("y1", r1BusY).attr("y2", r1BusY)
+      .attr("stroke", "#d5d3ca").attr("stroke-width", 2);
+
+    const diskCols = ["var(--data)", "var(--mirror)"];
+    for (let d = 0; d < n; d++) {
+      const x = x0 + d * (cw + gap), cx = x + cw / 2;
+      svg.append("line").attr("x1", cx).attr("x2", cx).attr("y1", r1BusY).attr("y2", r1DiskY)
+        .attr("stroke", "#e2e0d8").attr("stroke-width", 1.2);
+      svg.append("rect").attr("x", x).attr("y", r1DiskY).attr("width", cw).attr("height", r1Bh).attr("rx", 5)
+        .attr("fill", "#fff").attr("stroke", "#c9c7be");
+      svg.append("text").attr("x", cx).attr("y", r1DiskY + 13).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "var(--muted)").text(`disk ${d} (${d === 0 ? "primary" : "mirror"})`);
+      svg.append("text").attr("x", cx).attr("y", r1DiskY + 24).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", diskCols[d]).text(r1.labels[d]);
+
+      if (animate) pulseArrows(cx, r1BusY + 2, r1DiskY - 2, "var(--ink)", r1.blks);
+      drawTiles(x, r1DiskY, r1.blks, diskCols[d], animate);
+    }
+
+    if (animate) {
+      r1Badge.text(`Writing ${r1.blks}×4K/disk (in-place)...`)
+        .transition().delay(r1Dur).duration(1).text(`Done (${r1Tot}s) · 2W (0R) · ${r1.eff} · SPLIT RISK`);
+    }
+
+    // --- Panel 2: ZFS mirror vdev ---
+    const zmWarn = writeKB === 129 && !compress;
+    svg.append("text").attr("x", 24).attr("y", y2Hdr).style("font", "600 12px var(--sans)").attr("fill", "var(--ink)")
+      .text(compress ? "ZFS mirror vdev (CoW + checksum · LZ4 ON)" : "ZFS mirror vdev (CoW + checksum · compression OFF)");
+    const zmBadge = svg.append("text").attr("x", W - 24).attr("y", y2Hdr).attr("text-anchor", "end")
+      .style("font", "600 11px var(--mono)").attr("fill", zmWarn ? "var(--parity)" : "var(--rec)")
+      .text(`2W (0R) · ${zm.eff} · TXG ATOMIC`);
+
+    svg.append("line").attr("x1", x0 + cw / 2).attr("x2", x0 + cw + gap + cw / 2).attr("y1", zmBusY).attr("y2", zmBusY)
+      .attr("stroke", "#d5d3ca").attr("stroke-width", 2);
+
+    // Inline CoW + Merkle badge centered on the ZFS mirror bus
+    svg.append("rect").attr("x", W / 2 - 78).attr("y", zmBusY - 9).attr("width", 156).attr("height", 18).attr("rx", 4)
+      .attr("fill", "#edf7ef").attr("stroke", "var(--rec)").attr("stroke-width", 1);
+    svg.append("text").attr("x", W / 2).attr("y", zmBusY + 3.5).attr("text-anchor", "middle")
+      .style("font", "600 9.5px var(--mono)").attr("fill", "var(--rec)").text("CoW free space + hash");
+
+    if (zmHasSplit) {
+      const topY = zmDiskY + 30;
+      svg.append("text").attr("x", x0 - 10).attr("y", topY + 32).attr("text-anchor", "end")
+        .style("font", "600 10px var(--mono)").attr("fill", "var(--muted)").text("R0");
+      svg.append("text").attr("x", x0 - 10).attr("y", compress ? topY + 77.5 : topY + 100).attr("text-anchor", "end")
+        .style("font", "600 10px var(--mono)").attr("fill", compress ? "var(--rec)" : "var(--parity)").text("R1");
+    }
+
+    for (let d = 0; d < n; d++) {
+      const x = x0 + d * (cw + gap), cx = x + cw / 2;
+      svg.append("line").attr("x1", cx).attr("x2", cx).attr("y1", zmBusY).attr("y2", zmDiskY)
+        .attr("stroke", "#e2e0d8").attr("stroke-width", 1.2);
+      svg.append("rect").attr("x", x).attr("y", zmDiskY).attr("width", cw).attr("height", zmBh).attr("rx", 5)
+        .attr("fill", "#fff").attr("stroke", "#c9c7be");
+      svg.append("text").attr("x", cx).attr("y", zmDiskY + 13).attr("text-anchor", "middle")
+        .style("font", "600 10px var(--mono)").attr("fill", "var(--muted)").text(`disk ${d} (${d === 0 ? "copy A" : "copy B"})`);
+      svg.append("text").attr("x", cx).attr("y", zmDiskY + 24).attr("text-anchor", "middle")
+        .style("font", "600 10.5px var(--mono)").attr("fill", diskCols[d]).text(zm.labels[d]);
+
+      if (zmHasSplit) {
+        const topY = zmDiskY + 30;
+        const splitY = topY + 4 * TH + 3 * TG + (TG + REC_GAP) / 2;
+        svg.append("line").attr("x1", x + PAD_X).attr("x2", x + cw - PAD_X).attr("y1", splitY).attr("y2", splitY)
+          .attr("stroke", "#d5d3ca").attr("stroke-dasharray", "3 2").attr("stroke-width", 1);
+      }
+
+      if (animate) pulseArrows(cx, zmBusY + 2, zmDiskY - 2, "var(--ink)", zm.blks);
+      drawTiles(x, zmDiskY, zm.blks, diskCols[d], animate, zm.padFrom ?? Infinity, zmHasSplit);
+    }
+
+    if (animate) {
+      zmBadge.text(`Writing ${zm.blks}×4K/disk + Merkle hash...`)
+        .transition().delay(zmDur).duration(1).text(`✓ Done (${zmTot}s) · ${zm.eff} · TXG ATOMIC`);
+    }
+
+    // Bottom legend / timing summary
+    svg.append("text").attr("x", W / 2).attr("y", H - 10).attr("text-anchor", "middle")
+      .style("font", "600 10.8px var(--mono)").attr("fill", "var(--muted)")
+      .text(`Each tile = one 4 KB sector (${STEP_MS} ms) · Black ↓ = parallel mirror write  |  RAID 1: ${r1Tot}s vs ZFS mirror: ${zmTot}s`);
+
+    status.attr("class", "status " + (zmWarn ? "warn" : "ok"))
+      .text(writeKB === 4 ? "No small-record cliff: 50% (1D+1M)"
+        : writeKB === 129 && !compress ? "129 KB cliff: 25% (512 KB raw)"
+        : writeKB === 129 && compress ? "LZ4 tail: psize 4 KB → 49% (264 KB)"
+        : `Same ${zm.blks}×4K/disk + CoW & checksums`);
+
+    const notes = {
+      4: compress
+        ? "Unlike RAID-Z (Section 9.4), a ZFS mirror has NO small-record efficiency drop: a 4 KB write takes 1 sector per disk = 50% raw efficiency, identical to RAID 1 — plus atomic CoW commit and Merkle checksums. Because ashift=12 sets a 4 KB minimum allocation, LZ4 cannot shrink below 1 sector."
+        : "At 4 KB (1 record: lsize = psize = 4 KB), both RAID 1 and ZFS mirror write 1 × 4 KB sector to each disk in parallel (0 reads, 50% efficiency). The difference is integrity: RAID 1 overwrites the LBA in place (split-write risk on power cut, no checksum), whereas ZFS writes to fresh free space and commits atomically via TXG.",
+      16: compress
+        ? "At 16 KB, LZ4 runs on the whole record before allocating sectors. For incompressible payload (shown here), lsize = psize = 16 KB (4 sectors/disk, matching RAID 1's 0.4s write time) with CoW crash safety and self-healing reads. For compressible data (JSON, logs, DB pages), LZ4 shrinks psize to 1–2 sectors, making ZFS mirror BOTH smaller and faster than RAID 1."
+        : "At 16 KB (4 × 4 KB sectors/disk), RAID 1 and ZFS mirror issue the exact same 2 parallel writes (0 reads, 0.4s, 50% efficiency). ZFS writes into fresh free space and records the Merkle checksum in the parent pointer so future reads automatically heal silent bit rot.",
+      128: compress
+        ? "At 128 KB (1 full record: 32 × 4 KB sectors/disk), incompressible data keeps lsize = psize = 128 KB (3.2s, 50% efficiency, matching RAID 1) while adding CoW snapshots, atomic TXGs, and self-healing checksums. Compressible files shrink psize below 128 KB, cutting both disk space and write time directly."
+        : "At 128 KB (32 × 4 KB sectors/disk), both arrays finish in 3.2s with 0 reads and 50% efficiency. If power cuts halfway through writing disk 1, RAID 1 leaves disk 0 and disk 1 silently out of sync; ZFS discards the uncommitted CoW record cleanly and preserves the previous TXG.",
+      129: compress
+        ? "With LZ4 compression ON (default since OpenZFS 2.2), crossing recordsize still creates two logical 128 KB records (lsize = 128 KB each), but ZFS compresses Record 1's 1 KB data + 127 KB trailing zeros down to one 4 KB sector (psize = 4 KB). Total on disk drops to 33 sectors/disk (264 KB raw, 49% efficiency, 3.3s) — matching RAID 1's footprint while keeping CoW and checksums."
+        : "Crossing recordsize (128 KB → 129 KB) reveals how ZFS differs from block RAID 1: ext4/XFS on RAID 1 simply adds one 4 KB sector (33 sectors/disk = 264 KB raw, 49%, 3.3s). Because multi-record ZFS files fix every record's logical size at recordsize (lsize = 128 KB), turning compression OFF forces Record 1 (R1) to write 1 KB of data plus 127 KB of zero-padding (31 faded tiles/disk) — doubling raw space to 512 KB (25% efficiency, 6.4s). Toggle Compression ON (LZ4) above to eliminate that padding.",
+    };
+    explain.text(notes[writeKB]);
+  }
+  render(false);
+}
+
+// --- 9.4 Fixed-width RAID 5 vs Variable-width RAID-Z1 ---
 function raidzView(el) {
   let writeKB = 16; // 4 | 16 | 128 | 129
   let compress = false; // false = OFF, true = ON (LZ4)
@@ -505,7 +733,7 @@ function raidzView(el) {
   render(false);
 }
 
-// --- 9.4 Strengths, weaknesses & constraint picker ---
+// --- 9.5 Strengths, weaknesses & constraint picker ---
 function fitView(el) {
   const CONSTRAINTS = [
     { id: "rot",  lbl: "Zero bit-rot tolerance",     wZfs: 3, wRaid: 0, why: "ZFS Merkle checksums detect and self-heal silent corruption automatically." },
@@ -571,5 +799,6 @@ function fitView(el) {
 
 collapseView(document.getElementById("collapse-viz"));
 conceptMapView(document.getElementById("map-viz"));
+mirrorView(document.getElementById("mirror-viz"));
 raidzView(document.getElementById("raidz-viz"));
 fitView(document.getElementById("fit-viz"));
