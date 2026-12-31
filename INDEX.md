@@ -8,11 +8,12 @@ Legend: [V] = key visual/interaction idea. Mark edits with `>` comments or just 
 ---
 
 ## 0. Why RAID
-- 0.1 The problem: disks are slow, small, and they fail
-  [V] A single disk: throughput bar + failure "dice roll" (AFR / MTTF)
-- 0.2 Three goals that trade off: capacity, performance, reliability
-  [V] Triangle slider showing where each RAID level sits
-- 0.3 RAID is not backup (deletes, corruption, ransomware replicate instantly)
+- 0.1 The problem: disks are slow, small, and they fail (1988 Patterson/Gibson/Katz origin, HDD/SATA/NVMe throughput & IOPS gap vs 10 GbE/RAM, single-drive capacity ceiling, fleet failure scaling `1 − (1 − AFR)^N`, and busting the `MTTF = 1,000,000 h` datasheet myth + bathtub curve)
+  [V] Interactive single-disk vs N-disk fleet simulator: drive class selector (`HDD`, `SATA SSD`, `NVMe SSD`), `N` (1–24) and `AFR` sliders, throughput/IOPS bars vs 10 GbE, and live 1-year / 5-year failure "dice roll" rack + analytical probability panel
+- 0.2 Three goals that trade off: capacity, performance, reliability (usable space vs small-write penalty vs fault tolerance across `JBOD`, `RAID 0`, `RAID 1`, `RAID 5`, `RAID 6 / Z2`, and `RAID 10`)
+  [V] Interactive draggable barycentric triangle explorer with priority presets, live weight bars, closest-match 6-disk spec card, and runner-up comparison
+- 0.3 RAID is not backup (availability vs durability; why `rm -rf`, bugs, and ransomware replicate instantaneously; shared hardware/site failure domains; where local CoW snapshots help vs the 3-2-1 immutable offsite backup rule)
+  [V] Interactive Threat-Propagation Simulator comparing Live RAID Array vs Local CoW Snapshot vs Offsite 3-2-1 Backup across 6 failure events (`Disk dies`, `rm -rf / DROP`, `Ransomware`, `Silent bit rot`, `2nd disk fails`, `Fire / surge`)
 
 ## 1. Building Blocks
 - 1.1 Blocks, sectors, and the logical address space

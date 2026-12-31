@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ExplainRAID — Chapter 0: Why RAID</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><b>Ch 0</b> · <a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <a href="chapter9.html">Ch 9</a> · <a href="chapter10.html">Ch 10</a> · <a href="glossary.html">Glossary</a></span></span>
+  <nav>
+    <a href="#the-problem">The problem</a><a href="#tradeoffs">3-way trade-off</a><a href="#not-backup">Not backup</a>
+  </nav>
+</header>
+
+<main>
+<section class="intro">
+  <p class="kicker">Chapter 0</p>
+  <h1>Why RAID</h1>
+  <p class="lede">A single disk is too slow, too small, and guaranteed to fail eventually. <b>RAID</b> (Redundant Array of Independent Disks) pools multiple drives into one logical device — balancing <b>capacity</b>, <b>performance</b>, and <b>reliability</b> without ever replacing backups.</p>
+</section>
+
+<section id="the-problem" class="level">
+  <h2><span class="tag">0.1</span> The problem: disks are slow, small, and they fail</h2>
+  <p>In 1988, Patterson, Gibson, and Katz coined <b>RAID</b> — originally <i>Redundant Arrays of Inexpensive Disks</i> (<a href="https://dl.acm.org/doi/10.1145/50202.50214" target="_blank" rel="noopener">ACM SIGMOD 1988</a>) — to solve a simple hardware reality: CPU and memory speeds were exploding while individual disks barely budged. Nearly forty years later, whether you buy spinning <b>Hard Disk Drives (HDDs)</b>, <b>Serial ATA (SATA)</b> <b>Solid-State Drives (SSDs)</b>, or <b>Non-Volatile Memory Express (NVMe)</b> flash drives, one drive still hits three hard ceilings:</p>
+  <ul class="facts">
+    <li><b>Slow (the I/O bottleneck):</b> a single 7,200 RPM HDD streams ~180&nbsp;MB/s sequentially and ~150 random <b>Input/Output Operations Per Second (IOPS)</b> — far below a 10&nbsp;GbE network link (1,250&nbsp;MB/s) or RAM (&gt;50&nbsp;GB/s). Even a single SSD saturates under concurrent database or media workloads.</li>
+    <li><b>Small (single-drive ceiling):</b> top enterprise HDDs cap out around ~26–30&nbsp;TB, yet real storage pools routinely need tens or hundreds of terabytes under one filesystem.</li>
+    <li><b>They fail — and more disks multiply the odds:</b> in real fleets, drives fail constantly — <a href="https://www.backblaze.com/blog/backblaze-drive-stats-for-2025/" target="_blank" rel="noopener">Backblaze's 2025 Drive Stats</a> recorded a <b>1.36% Annualized Failure Rate (AFR)</b> across 344,000+ HDDs (with individual models ranging from ~0.4% to &gt;5%). Pooling <i>N</i> unprotected disks scales the odds of at least one failure per year to <code>1&nbsp;−&nbsp;(1&nbsp;−&nbsp;AFR)^N</code>: at 2% AFR, 1 disk has a 2% annual failure chance, while 12 unprotected disks hit <b>21.5%/yr</b> (and <b>70% over 5 years</b>).</li>
+  </ul>
+  <p class="viz-caption"><b>Pick a drive class, fleet size <i>N</i>, and AFR</b>, then roll the failure dice across 1-year or 5-year steps to see how pooling disks scales speed and capacity — while multiplying failure odds without redundancy.</p>
+  <div class="viz" id="disk-viz"></div>
+  <div class="aside">
+    <p><b>The <code>MTTF = 1,000,000 h</code> datasheet trap:</b> vendors quote <b>Mean Time To Failure (MTTF)</b> — often 1–2.5 million hours (~114–285 years) — which does <i>not</i> mean one disk lasts a century. It is a steady-state fleet rate during a drive's rated 3–5 year service life: <code>AFR ≈ 8,760 / MTTF</code> (1,000,000&nbsp;h ≈ <b>0.88% AFR</b>, meaning roughly 1 in 114 drives dies each year). Real drives also follow a <b>bathtub curve</b> — elevated early defects, flat mid-life AFR, and rising wear-out failures after year 4–5 (Chapter 5.4).</p>
+  </div>
+</section>
+
+<section id="tradeoffs" class="level">
+  <h2><span class="tag">0.2</span> Three goals that trade off: capacity, performance, reliability</h2>
+  <p>Once you combine multiple disks, every RAID level is a deliberate compromise among three competing goals. You can optimize any two, never all three at once:</p>
+  <ul class="facts">
+    <li><b>Capacity (usable space):</b> how much of your raw terabytes holds user data rather than mirror copies or parity — from 100% in <b>JBOD</b> (Just a Bunch of Disks) and RAID 0, down to <code>(N−1)/N</code> in RAID 5, <code>(N−2)/N</code> in RAID 6, and 50% in 2-way mirrors / RAID 10.</li>
+    <li><b>Performance (throughput &amp; random writes):</b> striping spreads I/O across disks in parallel, but parity levels pay a <b>small-write penalty</b> to keep parity consistent (Chapter 4.3). Mirrors skip parity math and preserve fast random writes.</li>
+    <li><b>Reliability (fault tolerance):</b> how many disks can die simultaneously without taking the array offline — 0 in JBOD/RAID 0, 1 in RAID 1/5, 2 in RAID 6 / RAID-Z2, and 1 per mirror pair in RAID 10 — alongside how quickly the array survives a rebuild (Chapter 5).</li>
+  </ul>
+  <p class="viz-caption"><b>Drag the priority puck inside the triangle</b> — or click a preset or any RAID marker — to see which RAID level best matches your weights across capacity, performance, and reliability.</p>
+  <div class="viz" id="tri-viz"></div>
+</section>
+
+<section id="not-backup" class="level">
+  <h2><span class="tag">0.3</span> RAID is not backup</h2>
+  <p>The costliest mistake in storage engineering is confusing <b>high availability</b> with <b>data protection</b>. RAID keeps a server running when hardware dies; it does nothing when the host itself writes bad data:</p>
+  <ul class="facts">
+    <li><b>Deletes and bugs replicate instantly:</b> running <code>rm -rf</code>, <code>DROP TABLE</code>, or a bad schema migration issues ordinary valid writes. The RAID controller faithfully mirrors or stripes the deletion to every disk in milliseconds.</li>
+    <li><b>Ransomware survives disk failures too:</b> malware encrypting files looks like normal write traffic — RAID dutifully protects the attacker's ciphertext across all parity and mirror disks.</li>
+    <li><b>Shared failure domains:</b> a power surge, controller firmware bug, flood, theft, or a second disk dying during a RAID 5 rebuild kills every drive in the chassis together.</li>
+    <li><b>Snapshots help locally, not offsite:</b> <b>Copy-on-Write (CoW)</b> snapshots (ZFS, Chapters 9–10) give instant local rollback from accidental deletes and unprivileged malware, but still vanish if the pool or server room is lost. Real durability requires the <b>3-2-1 rule</b>: <b>3</b> copies of data, on <b>2</b> independent systems/media, with <b>1</b> copy offsite (ideally immutable or air-gapped).</li>
+  </ul>
+  <p class="viz-caption"><b>Trigger a real-world failure event</b> to trace how each threat propagates through a live RAID array, a local CoW snapshot, and an isolated offsite 3-2-1 backup.</p>
+  <div class="viz" id="backup-viz"></div>
+  <div class="aside">
+    <p><b>Think in layers, not substitutes:</b> use <b>RAID</b> for uptime and speed while replacing dead drives, <b>CoW snapshots</b> for fast undo of human/application mistakes, and <b>immutable offsite backups</b> to survive ransomware, double-disk rebuild failures, and site disasters. With that boundary clear, Chapter 1 breaks RAID down into its four building blocks.</p>
+  </div>
+</section>
+</main>
+
+<footer>ExplainRAID · chapter 0 draft · <a href="chapter1.html">Chapter 1: Building blocks →</a></footer>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script type="module" src="js/chapter0.js"></script>
+</body>
+</html>

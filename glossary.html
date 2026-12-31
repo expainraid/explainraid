@@ -10,7 +10,7 @@
 </head>
 <body>
 <header class="top">
-  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <a href="chapter9.html">Ch 9</a> · <a href="chapter10.html">Ch 10</a> · <b>Glossary</b></span></span>
+  <span class="brand">Explain<b>RAID</b> <span class="ch-links"><a href="chapter0.html">Ch 0</a> · <a href="chapter1.html">Ch 1</a> · <a href="index.html">Ch 2</a> · <a href="chapter3.html">Ch 3</a> · <a href="chapter4.html">Ch 4</a> · <a href="chapter5.html">Ch 5</a> · <a href="chapter6.html">Ch 6</a> · <a href="chapter7.html">Ch 7</a> · <a href="chapter9.html">Ch 9</a> · <a href="chapter10.html">Ch 10</a> · <b>Glossary</b></span></span>
   <nav>
     <a href="#a-l">A–L</a><a href="#m-r">M–R</a><a href="#s-z">S–Z</a>
   </nav>
@@ -28,7 +28,7 @@
   <div class="table-wrap">
     <table>
       <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
-      <tr><td><b>AFR</b></td><td>Annualized Failure Rate</td><td>Fraction of drives expected to fail per year (e.g. 2% AFR ≈ <code>MTBF = 438,000 h</code>).</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>AFR</b></td><td>Annualized Failure Rate</td><td>Fraction of drives expected to fail per year (e.g. 2% AFR ≈ <code>MTTF = 438,000 h</code>).</td><td><a href="chapter0.html#the-problem">Ch 0.1</a>, <a href="chapter5.html#mttdl">5.4</a></td></tr>
       <tr><td><b>ARC</b></td><td>Adaptive Replacement Cache</td><td>ZFS's self-tuning RAM read cache that balances recently used and frequently used blocks.</td><td><a href="chapter9.html#tradeoffs">Ch 9.6</a></td></tr>
       <tr><td><b>ashift</b></td><td>Allocation Shift</td><td>ZFS vdev property setting minimum sector alignment as <code>2^ashift</code> bytes (e.g. <code>ashift=12</code> → 4 KB sectors); permanent at vdev creation.</td><td><a href="chapter9.html#mapping">Ch 9.2–9.5</a></td></tr>
       <tr><td><b>BBU</b></td><td>Battery-Backed Unit</td><td>Battery on a hardware RAID controller that keeps dirty write-cache RAM alive across a power outage to close the write hole.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a></td></tr>
@@ -46,9 +46,10 @@
       <tr><td><b>FBWC</b></td><td>Flash-Backed Write Cache</td><td>Supercapacitor + flash module on a hardware RAID controller that flushes dirty write-cache RAM to flash on power loss.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a></td></tr>
       <tr><td><b>GF(2⁸)</b></td><td>Galois Field of 256 elements</td><td>Finite-field arithmetic over bytes used by RAID 6 to compute the independent second parity syndrome <code>Q</code>.</td><td><a href="chapter1.html#beyond-xor">Ch 1.5</a>, <a href="index.html#raid6">2.5</a></td></tr>
       <tr><td><b>HBA</b></td><td>Host Bus Adapter</td><td>Storage controller card run in stateless pass-through ("IT") mode to expose raw disks directly to software RAID or ZFS.</td><td><a href="chapter7.html#hw-sw">Ch 7.1</a></td></tr>
-      <tr><td><b>HDD</b></td><td>Hard Disk Drive</td><td>Spinning magnetic disk; high sequential throughput (~180 MB/s) but low random IOPS (~150) due to mechanical seeks.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
-      <tr><td><b>I/O</b></td><td>Input / Output</td><td>A single read or write operation issued to a logical array or physical disk.</td><td><a href="chapter1.html#lba">Ch 1–7</a></td></tr>
-      <tr><td><b>IOPS</b></td><td>Input/Output Operations Per Second</td><td>Rate of small random reads or writes completed per second (denoted <code>R</code> for a single disk).</td><td><a href="index.html#compare">Ch 2.6</a>, <a href="chapter4.html#io-basics">4.1–4.4</a></td></tr>
+      <tr><td><b>HDD</b></td><td>Hard Disk Drive</td><td>Spinning magnetic disk; high sequential throughput (~180 MB/s) but low random IOPS (~150) due to mechanical seeks.</td><td><a href="chapter0.html#the-problem">Ch 0.1</a>, <a href="chapter4.html#mixed-iops">4.4</a></td></tr>
+      <tr><td><b>I/O</b></td><td>Input / Output</td><td>A single read or write operation issued to a logical array or physical disk.</td><td><a href="chapter0.html#the-problem">Ch 0–7</a></td></tr>
+      <tr><td><b>IOPS</b></td><td>Input/Output Operations Per Second</td><td>Rate of small random reads or writes completed per second (denoted <code>R</code> for a single disk).</td><td><a href="chapter0.html#the-problem">Ch 0.1</a>, <a href="chapter4.html#io-basics">4.1–4.4</a></td></tr>
+      <tr><td><b>JBOD</b></td><td>Just a Bunch of Disks</td><td>Concatenating physical disks linearly with no striping parallelism and zero fault tolerance.</td><td><a href="chapter0.html#tradeoffs">Ch 0.2</a>, <a href="chapter1.html#lba">1.1</a></td></tr>
       <tr><td><b>L2ARC</b></td><td>Level 2 Adaptive Replacement Cache</td><td>Optional NVMe SSD read cache holding blocks evicted from RAM ARC; requires ~70–100 B of RAM ARC per indexed block.</td><td><a href="chapter10.html#pipeline">Ch 10.3</a></td></tr>
       <tr><td><b>LBA</b></td><td>Logical Block Address</td><td>Zero-based integer index identifying a fixed-size block on a virtual or physical disk.</td><td><a href="chapter1.html#lba">Ch 1.1</a></td></tr>
       <tr><td><b>LSE</b></td><td>Latent Sector Error</td><td>An unreadable sector sitting silently on cold data until a scrub or rebuild tries to read it.</td><td><a href="chapter6.html#scrubbing">Ch 6.4</a></td></tr>
@@ -64,16 +65,17 @@
     <table>
       <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
       <tr><td><b>md / mdadm</b></td><td>Multiple Devices (Linux)</td><td>Linux kernel software RAID driver (<code>md</code>) and its command-line administration tool (<code>mdadm</code>).</td><td><a href="index.html#raid1">Ch 2.2</a>, <a href="chapter4.html#write-paths">4.3</a></td></tr>
-      <tr><td><b>MTBF</b></td><td>Mean Time Between Failures</td><td>Average operating hours between failures of a single drive (<code>8760 / AFR</code> under a constant failure rate).</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>MTBF</b></td><td>Mean Time Between Failures</td><td>Average operating hours between failures of a single drive (<code>8760 / AFR</code> under a constant failure rate; used interchangeably with <b>MTTF</b> on drive datasheets).</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
       <tr><td><b>MTTDL</b></td><td>Mean Time To Data Loss</td><td>Theoretical average time until an array suffers unrecoverable data loss under a Markov model.</td><td><a href="chapter5.html#mttdl">Ch 5.4</a></td></tr>
+      <tr><td><b>MTTF</b></td><td>Mean Time To Failure</td><td>Steady-state fleet-average hours before a non-repairable component like a drive fails (<code>≈ 8760 / AFR</code> during service life, not a single-disk lifespan guarantee).</td><td><a href="chapter0.html#the-problem">Ch 0.1</a></td></tr>
       <tr><td><b>MTTR</b></td><td>Mean Time To Repair</td><td>Total vulnerable window from disk failure until redundancy is restored (<code>swap delay + rebuild time</code>).</td><td><a href="chapter5.html#rebuild">Ch 5.2</a>, <a href="chapter5.html#mttdl">5.4</a></td></tr>
       <tr><td><b>NAS</b></td><td>Network-Attached Storage</td><td>Dedicated storage appliance or server; NAS-class drives support TLER/ERC and vibration tolerance.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
-      <tr><td><b>NVMe</b></td><td>Non-Volatile Memory Express</td><td>High-speed PCIe protocol for flash SSDs delivering tens of thousands of random IOPS and multi-GB/s throughput.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>NVMe</b></td><td>Non-Volatile Memory Express</td><td>High-speed PCIe protocol for flash SSDs delivering tens of thousands of random IOPS and multi-GB/s throughput.</td><td><a href="chapter0.html#the-problem">Ch 0.1</a>, <a href="chapter4.html#mixed-iops">4.4</a></td></tr>
       <tr><td><b>OLTP</b></td><td>Online Transaction Processing</td><td>Database workload dominated by small, concurrent random reads and writes (typically ~70% read / 30% write).</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a></td></tr>
       <tr><td><b>PLP</b></td><td>Power-Loss Protection</td><td>On-drive capacitors in enterprise SSDs that flush volatile DRAM buffers and flash translation tables safely during a power outage.</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
       <tr><td><b>PPL</b></td><td>Partial Parity Log</td><td>Software write-hole mitigation (Linux <code>md</code>) that logs the XOR of untouched stripe blocks before overwriting data, enabling clean recovery on crash + disk failure.</td><td><a href="chapter6.html#mitigations">Ch 6.2</a></td></tr>
       <tr><td><b>QD</b></td><td>Queue Depth</td><td>Number of I/O requests in flight simultaneously; random IOPS scales with disks only when <code>QD ≥ n</code>.</td><td><a href="chapter4.html#io-basics">Ch 4.1</a></td></tr>
-      <tr><td><b>RAID</b></td><td>Redundant Array of Independent Disks</td><td>Combining multiple physical disks into one logical block device for capacity, speed, and/or fault tolerance.</td><td><a href="chapter1.html#lba">Ch 1–7</a></td></tr>
+      <tr><td><b>RAID</b></td><td>Redundant Array of Independent Disks</td><td>Combining multiple physical disks into one logical block device for capacity, speed, and/or fault tolerance (originally "Inexpensive Disks", 1988).</td><td><a href="chapter0.html#the-problem">Ch 0–7</a></td></tr>
       <tr><td><b>RCW</b></td><td>Reconstruct-Write</td><td>Parity write path for updating more than half a stripe: read untouched blocks, compute parity from scratch, write new blocks + parity.</td><td><a href="chapter4.html#write-paths">Ch 4.3</a></td></tr>
       <tr><td><b>RMW</b></td><td>Read-Modify-Write</td><td>Small-write parity path: read old data + old parity, XOR delta, write new data + new parity (4 I/Os on RAID 5, 6 on RAID 6).</td><td><a href="index.html#raid5">Ch 2.4</a>, <a href="chapter4.html#write-paths">4.3</a></td></tr>
     </table>
@@ -85,10 +87,10 @@
   <div class="table-wrap">
     <table>
       <tr><th>Acronym</th><th>Stands for</th><th>Meaning</th><th>Where</th></tr>
-      <tr><td><b>SATA</b></td><td>Serial ATA</td><td>Legacy storage bus (~550 MB/s cap) used by consumer HDDs and entry-level SSDs.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>SATA</b></td><td>Serial ATA</td><td>Legacy storage bus (~550 MB/s cap) used by consumer HDDs and entry-level SSDs.</td><td><a href="chapter0.html#the-problem">Ch 0.1</a>, <a href="chapter4.html#mixed-iops">4.4</a></td></tr>
       <tr><td><b>SLOG</b></td><td>Separate Intent Log</td><td>Dedicated PLP NVMe SSD hosting the ZFS Intent Log (ZIL) to accelerate synchronous <code>fsync</code> writes; read only on crash recovery.</td><td><a href="chapter10.html#pipeline">Ch 10.3</a></td></tr>
       <tr><td><b>SMART</b></td><td>Self-Monitoring, Analysis and Reporting Technology</td><td>On-drive diagnostics reporting reallocated sectors, pending sectors, and read errors used to decide re-add vs replace.</td><td><a href="index.html#raid1">Ch 2.2</a></td></tr>
-      <tr><td><b>SSD</b></td><td>Solid-State Drive</td><td>Flash-based drive with no mechanical seek latency; much faster random IOPS and rebuilds than HDDs.</td><td><a href="chapter4.html#mixed-iops">Ch 4.4</a>, <a href="chapter5.html#rebuild">5.2</a></td></tr>
+      <tr><td><b>SSD</b></td><td>Solid-State Drive</td><td>Flash-based drive with no mechanical seek latency; much faster random IOPS and rebuilds than HDDs.</td><td><a href="chapter0.html#the-problem">Ch 0.1</a>, <a href="chapter4.html#mixed-iops">4.4</a></td></tr>
       <tr><td><b>T10-PI</b></td><td>T10 Protection Information</td><td>Enterprise SCSI/NVMe end-to-end data integrity standard appending an 8-byte checksum guard tag to every sector.</td><td><a href="chapter6.html#bitrot">Ch 6.3</a></td></tr>
       <tr><td><b>TBW</b></td><td>Terabytes Written</td><td>Rated lifetime flash write endurance of an SSD before cell wear causes unrecoverable errors.</td><td><a href="chapter7.html#ssds">Ch 7.4</a></td></tr>
       <tr><td><b>TLER</b></td><td>Time-Limited Error Recovery</td><td>Western Digital feature (see <b>ERC</b>, <b>CCTL</b>) limiting internal sector-retry stalls to ~7 s so RAID handles recovery.</td><td><a href="chapter5.html#lifecycle">Ch 5.1</a></td></tr>
